@@ -324,6 +324,16 @@ Served web apps are booted with uvicorn `--root-path /cap/<name>` and receive
 `CAPFORGE_ROOT_PATH`. Do not pass `root_path=` to `FastAPI(...)`; it is deprecated. Read the env
 value when code needs the prefix for absolute links.
 
+### Caller identity
+
+A CLI run receives the caller's identity when the MCP client forwards identity headers (Open WebUI
+sends `x-openwebui-user-*`): `CAPFORGE_USER` is base64url JSON
+`{sub,email,name,groups,provider}`, the same value the web proxy sends as `x-capforge-user`, and
+`CAPFORGE_USER_EMAIL` is the email. Decode with
+`json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))`. These values are asserted by
+the caller and never verified by capforge: use them for attribution, not authorization. Tests and
+the boot probe never receive them.
+
 ## Git authentication
 
 `staging(name, action="token")` returns a short-lived token and `basic_username`. Authentication is

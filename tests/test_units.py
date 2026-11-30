@@ -1361,7 +1361,8 @@ def test_ui_bundle_is_served_under_ui(tmp_path, monkeypatch):
 def test_tool_surface_is_fixed_at_ten():
     from capforge.server import mcp
 
-    names = [tool.name for tool in asyncio.run(mcp.list_tools())]
+    tools = asyncio.run(mcp.list_tools())
+    names = [tool.name for tool in tools]
     assert names == [
         "get_contract",
         "list_capabilities",
@@ -1374,6 +1375,100 @@ def test_tool_surface_is_fixed_at_ten():
         "rollback_capability",
         "list_tags",
     ]
+    # The Context parameter is injected and never part of the JSON schema, so the
+    # caller-identity work does not invalidate the provider prompt cache.
+    run = next(tool for tool in tools if tool.name == "run_capability")
+    assert set(run.parameters["properties"]) == {"name", "args"}
+
+
+def _fake_ctx(headers: dict[str, str]):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        request_context=SimpleNamespace(request=SimpleNamespace(headers=headers))
+    )
+
+
+def test_mcp_identity_maps_caller_headers():
+    import base64
+    import json
+
+    from capforge import server
+
+    # No context (stdio, operator CLI, tests) and no headers: nothing is adopted.
+    assert server._mcp_identity(None) is None
+    assert server._mcp_identity(_fake_ctx({})) is None
+
+    # Open WebUI's headers map onto the canonical shape oidc.identity_header emits.
+    identity = server._mcp_identity(
+        _fake_ctx(
+            {
+                "x-openwebui-user-id": "u1",
+                "x-openwebui-user-email": "ada@example.com",
+                "x-openwebui-user-name": "Ada",
+                "x-openwebui-user-role": "admin",
+            }
+        )
+    )
+    assert identity == {
+        "sub": "u1",
+        "email": "ada@example.com",
+        "name": "Ada",
+        "groups": [],
+        "provider": "openwebui",
+    }
+
+    # A client-supplied x-capforge-user wins over the Open WebUI fields; the email
+    # header fills a missing email, and capability code can decode it in full.
+    raw = (
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {"sub": "s2", "email": "", "name": "Bob", "groups": ["eng"], "provider": "corp"}
+            ).encode()
+        )
+        .rstrip(b"=")
+        .decode()
+    )
+    identity = server._mcp_identity(
+        _fake_ctx(
+            {
+                "x-capforge-user": raw,
+                "x-capforge-user-email": "bob@example.com",
+                "x-openwebui-user-id": "ignored",
+            }
+        )
+    )
+    assert identity == {
+        "sub": "s2",
+        "name": "Bob",
+        "groups": ["eng"],
+        "provider": "corp",
+        "email": "bob@example.com",
+    }
+
+    # Malformed values are ignored (fall back to the other headers), never raised.
+    identity = server._mcp_identity(
+        _fake_ctx({"x-capforge-user": "not-base64!!", "x-openwebui-user-id": "u3"})
+    )
+    assert identity == {"sub": "u3", "groups": [], "provider": "openwebui"}
+
+    # Values are bounded like _actor.
+    identity = server._mcp_identity(_fake_ctx({"x-openwebui-user-name": "x" * 400}))
+    assert identity is not None and len(identity["name"]) == 300
+
+    # _actor keeps its audit shape for token minting and delete requests.
+    actor = server._actor(
+        _fake_ctx(
+            {
+                "x-openwebui-user-id": "u1",
+                "x-openwebui-user-email": "a@example.com",
+                "x-openwebui-user-role": "admin",
+                "x-openwebui-chat-id": "c1",
+            }
+        )
+    )
+    assert actor == {"id": "u1", "email": "a@example.com", "role": "admin", "chat_id": "c1"}
+    assert server._actor(None) == {}
 
 
 def test_git_auth_is_basic_only_and_actor_bound(tmp_path, monkeypatch):

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hmac
+import json
 import logging
 import shutil
+from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -138,7 +141,8 @@ def _compact_pending_delete(pending: Any) -> dict[str, Any] | None:
     return {"requested_at": pending.get("requested_at"), "reason": pending.get("reason") or ""}
 
 
-def _actor(ctx: Context | None) -> dict[str, Any]:
+def _request_headers(ctx: Context | None) -> Mapping[str, str]:
+    """MCP request headers, or an empty mapping outside an HTTP call."""
     if ctx is None:
         return {}
     try:
@@ -146,9 +150,13 @@ def _actor(ctx: Context | None) -> dict[str, Any]:
         request = getattr(request_context, "request", None)
         if request is None:
             return {}
-        headers = request.headers
+        return request.headers
     except Exception:
         return {}
+
+
+def _actor(ctx: Context | None) -> dict[str, Any]:
+    headers = _request_headers(ctx)
     mapping = {
         "id": "x-openwebui-user-id",
         "email": "x-openwebui-user-email",
@@ -162,6 +170,58 @@ def _actor(ctx: Context | None) -> dict[str, Any]:
         for key, header in mapping.items()
         if (value := headers.get(header))
     }
+
+
+def _decode_identity(raw: str) -> dict[str, Any] | None:
+    """Decode a client-supplied x-capforge-user; bad input is ignored, never raised."""
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, UnicodeError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    identity: dict[str, Any] = {}
+    for key in ("sub", "email", "name", "provider"):
+        value = payload.get(key)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            identity[key] = str(value).strip()[:300]
+    groups = payload.get("groups")
+    if isinstance(groups, list):
+        identity["groups"] = [str(item).strip()[:300] for item in groups if str(item).strip()][
+            :100
+        ]
+    return identity or None
+
+
+def _mcp_identity(ctx: Context | None) -> dict[str, Any] | None:
+    """Caller identity for a CLI run, in the shape `oidc.identity_header` serialises.
+
+    Adopted only when the MCP client asserts it: the web proxy's x-capforge-* values
+    follow a verified OIDC session, this path has no such guarantee. Advisory metadata,
+    never an authorization decision.
+    """
+    headers = _request_headers(ctx)
+    identity: dict[str, Any] | None = None
+    raw = headers.get("x-capforge-user")
+    if isinstance(raw, str) and 0 < len(raw) <= 4096:
+        identity = _decode_identity(raw)
+    if identity is None:
+        keyed = {
+            "sub": headers.get("x-openwebui-user-id"),
+            "email": headers.get("x-openwebui-user-email"),
+            "name": headers.get("x-openwebui-user-name"),
+        }
+        values = {key: str(value).strip()[:300] for key, value in keyed.items() if value}
+        if values:
+            identity = {**values, "groups": [], "provider": "openwebui"}
+    if identity is None:
+        return None
+    if not identity.get("email"):
+        email = headers.get("x-capforge-user-email")
+        if email:
+            identity["email"] = str(email).strip()[:300]
+    return identity
 
 
 @mcp.tool
@@ -362,7 +422,9 @@ def promote_capability(
 
 
 @mcp.tool
-def run_capability(name: str, args: dict | None = None) -> dict:
+def run_capability(
+    name: str, args: dict | None = None, ctx: Context | None = None
+) -> dict:
     """Execute the active tag (or the scaffold draft before the first promotion)."""
     try:
         path = cap_path(name)
@@ -396,7 +458,7 @@ def run_capability(name: str, args: dict | None = None) -> dict:
         source, tag, mode = source_cap.path, None, "draft"
 
     try:
-        result = execute(source_cap, source, args or {}, tag=tag)
+        result = execute(source_cap, source, args or {}, tag=tag, actor=_mcp_identity(ctx))
     except CapError as exc:
         return _fail(str(exc))
 

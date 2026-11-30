@@ -80,6 +80,20 @@ must never commit them.
 - exit 0: success; any other exit is a failure.
 - Return `{"error": "..."}` for a handled failure the model should read; raise only for bugs.
 
+## Caller identity
+
+A CLI run sees who called it when the MCP client forwards identity headers:
+
+- `CAPFORGE_CAP` and `CAPFORGE_VERSION` (the active tag, or `draft`) are always set.
+- `CAPFORGE_USER` is base64url JSON `{sub,email,name,groups,provider}`, the same value the web
+  proxy sends as `x-capforge-user`. It appears only when the caller supplies identity (Open WebUI
+  sends `x-openwebui-user-*`).
+- `CAPFORGE_USER_EMAIL` is the caller's email when known. Decode `CAPFORGE_USER` with
+  `json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))`.
+
+These values are asserted by the caller, not verified by capforge: use them for attribution or
+personalisation, never for authorization. Tests and the boot probe never receive them.
+
 ## Web
 
 `KIND` including `"web"` requires `uvicorn` in `[project].dependencies` and an ASGI object

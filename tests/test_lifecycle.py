@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
+import json
 import re
 import shutil
 import subprocess
 import tempfile
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -341,6 +344,52 @@ def test_run_capability_compact_payload(env):
     assert "stdout is not valid JSON" in run["stderr"]
     assert "result" not in run
     assert "exit_code" not in run
+
+
+def test_run_capability_passes_caller_identity_env(env):
+    """A call that carries identity headers puts CAPFORGE_USER in the child env.
+
+    The value matches the web proxy's x-capforge-user (base64url JSON, no padding);
+    a call without headers gets neither variable.
+    """
+    root, s = env
+    assert s.scaffold_capability("hello", "d")["ok"]
+    main = core.cap_path("hello") / "main.py"
+    main.write_text(
+        "import json, os, sys\n"
+        "json.dump({'user': os.environ.get('CAPFORGE_USER'), "
+        "'email': os.environ.get('CAPFORGE_USER_EMAIL')}, sys.stdout)\n",
+        encoding="utf-8",
+    )
+
+    ctx = types.SimpleNamespace(
+        request_context=types.SimpleNamespace(
+            request=types.SimpleNamespace(
+                headers={
+                    "x-openwebui-user-id": "u1",
+                    "x-openwebui-user-email": "ada@example.com",
+                    "x-openwebui-user-name": "Ada",
+                }
+            )
+        )
+    )
+    run = s.run_capability("hello", {}, ctx=ctx)
+    assert run["ok"] is True, run
+    raw = run["result"]["user"]
+    assert raw and "=" not in raw
+    decoded = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+    assert decoded == {
+        "sub": "u1",
+        "email": "ada@example.com",
+        "name": "Ada",
+        "groups": [],
+        "provider": "openwebui",
+    }
+    assert run["result"]["email"] == "ada@example.com"
+
+    # No context (operator CLI, tests): both variables are absent, not empty strings.
+    anonymous = s.run_capability("hello", {})
+    assert anonymous["result"] == {"user": None, "email": None}
 
 
 def test_staging_token_and_auth(env):

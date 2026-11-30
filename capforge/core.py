@@ -2330,6 +2330,7 @@ def execute(
     timeout: int | None = None,
     data_tag: str | None = None,
     share_mounts: tuple[ShareMount, ...] | None = None,
+    actor: dict[str, Any] | None = None,
 ) -> ExecResult:
     """Run one capability's CLI entrypoint: JSON in on stdin, JSON out on stdout."""
     with tag_run_lock(cap.name, tag or "draft"):
@@ -2342,6 +2343,7 @@ def execute(
             timeout=timeout,
             data_tag=data_tag,
             share_mounts=share_mounts,
+            actor=actor,
         )
 
 
@@ -2355,6 +2357,7 @@ def _execute_locked(
     timeout: int | None = None,
     data_tag: str | None = None,
     share_mounts: tuple[ShareMount, ...] | None = None,
+    actor: dict[str, Any] | None = None,
 ) -> ExecResult:
     """Implementation of `execute`; the caller holds the tag's shared run lock."""
     if not cap.runs_cli or cap.cli_entrypoint is None:
@@ -2383,6 +2386,13 @@ def _execute_locked(
     env["VIRTUAL_ENV"] = str(venv)
     env["PATH"] = f"{venv / 'bin'}:{env['PATH']}"
     _apply_cap_env(env, cap.name, cap, tag=tag)
+    if actor:
+        from . import oidc  # lazy; oidc owns httpx and is imported on demand
+
+        env["CAPFORGE_USER"] = oidc.identity_header(actor)
+        email = str(actor.get("email") or "").strip()
+        if email:
+            env["CAPFORGE_USER_EMAIL"] = email[:300]
     llm_module: Any = None
     llm_token: str | None = None
     if cap.llm:

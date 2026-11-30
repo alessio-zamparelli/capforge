@@ -114,7 +114,8 @@ Execution rules (`core.execute`):
 - parse the whole trimmed stdout, then the last non-empty line;
 - diagnostics on stderr; bounded capture (256 KiB tail);
 - filtered environment (`ENV_ALLOWLIST`), `CAPFORGE_DATA_DIR`, `CAPFORGE_VERSION`,
-  `CAPFORGE_SHARED_DATA_DIR` when enabled, `CAPFORGE_SHARES` for approved volumes, venv-first
+  `CAPFORGE_SHARED_DATA_DIR` when enabled, `CAPFORGE_SHARES` for approved volumes,
+  `CAPFORGE_USER`/`CAPFORGE_USER_EMAIL` when the MCP caller forwards identity, venv-first
   `PATH`;
 - `Env` fields declared in `deploy.py` injected only for the active tag (`cap_env_values`); optional
   fields fall back to their declared default; tests, drafts and the web boot probe get defaults or

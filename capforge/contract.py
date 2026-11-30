@@ -19,6 +19,9 @@ have a shared filesystem mount. Work in a clone.
 The pipeline tests the pushed tree in a state-owned uv environment. Only a green push is swapped
 into the server draft and promoted. There is no manual promote/test/install tool.
 
+The `name` of a new capability is lowercase, starts with a letter and uses only letters, digits
+and `_` — never `-` or `.` — at most 64 characters (`demo_app`, never `demo-app` or `2-demo`).
+
 `delete_capability(name, confirm)` only requests deletion: it stops the served instance and revokes
 git tokens, but an operator must purge the capability in the console or with `capforge delete`.
 
@@ -116,6 +119,18 @@ makes `run_capability`/`serve_capability` fail with the names. Fields with a def
 optional. Tests and the web boot probe receive the declared default, or a type-shaped
 placeholder (`capforge-test-placeholder`, `0`, `0.0`, `false`), so never require a real secret
 at import time or in a test.
+
+Caller identity for a CLI run:
+
+* `CAPFORGE_CAP` and `CAPFORGE_VERSION` (the active tag, or `draft`) are always set.
+* `CAPFORGE_USER` is base64url JSON `{sub,email,name,groups,provider}`, the same value the web
+  proxy sends as `x-capforge-user`. It is set only when the MCP caller supplies identity headers
+  (Open WebUI sends `x-openwebui-user-*`).
+* `CAPFORGE_USER_EMAIL` is the caller's email when known. Decode `CAPFORGE_USER` with
+  `json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))`.
+
+These values are asserted by the caller: treat them as attribution, never as authorization.
+Tests and the boot probe never receive them.
 
 ## Shared folders
 
@@ -301,6 +316,20 @@ must never commit them.
 - stderr: diagnostics, shown to the caller on failure.
 - exit 0: success; any other exit is a failure.
 - Return `{"error": "..."}` for a handled failure the model should read; raise only for bugs.
+
+## Caller identity
+
+A CLI run sees who called it when the MCP client forwards identity headers:
+
+- `CAPFORGE_CAP` and `CAPFORGE_VERSION` (the active tag, or `draft`) are always set.
+- `CAPFORGE_USER` is base64url JSON `{sub,email,name,groups,provider}`, the same value the web
+  proxy sends as `x-capforge-user`. It appears only when the caller supplies identity (Open WebUI
+  sends `x-openwebui-user-*`).
+- `CAPFORGE_USER_EMAIL` is the caller's email when known. Decode `CAPFORGE_USER` with
+  `json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))`.
+
+These values are asserted by the caller, not verified by capforge: use them for attribution or
+personalisation, never for authorization. Tests and the boot probe never receive them.
 
 ## Web
 
