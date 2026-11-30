@@ -165,7 +165,12 @@ def main() -> int:
             {"name": CAP_NAME, "description": "Counts words in a text."},
         )
         print("scaffold ->", made["ok"], made["git_url"])
-        assert "deploy.py" in made["files"], made["files"]
+
+        def edit(work: Path) -> None:
+            assert (work / "deploy.py").is_file(), list(work.iterdir())
+            (work / "main.py").write_text(
+                (work / "main.py").read_text() + "\n# probe\n", encoding="utf-8"
+            )
 
         minted = call("staging", {"name": CAP_NAME, "action": "token"})
         print("token ->", minted["ok"], minted["ttl_s"], "s")
@@ -174,9 +179,7 @@ def main() -> int:
             minted["token"],
             minted["git_url"],
             minted["basic_username"],
-            lambda work: (work / "main.py").write_text(
-                (work / "main.py").read_text() + "\n# probe\n", encoding="utf-8"
-            ),
+            edit,
         )
 
         state = {}
@@ -249,7 +252,7 @@ def main() -> int:
             "scaffold_capability",
             {"name": BOTH_NAME, "description": "Probe hybrid.", "kind": "both"},
         )
-        print("both scaffold ->", both_made["ok"], both_made["kind"], both_made["modes"])
+        print("both scaffold ->", both_made["ok"], both_made["modes"])
         assert both_made["modes"] == ["cli", "web"], both_made
         both_minted = call("staging", {"name": BOTH_NAME, "action": "token"})
         push(
@@ -271,7 +274,7 @@ def main() -> int:
         assert both_state.get("state") == "promoted", both_state
 
         both_run = call("run_capability", {"name": BOTH_NAME, "args": {"text": "ab"}})
-        print("both run ->", both_run["ok"], both_run["kind"], both_run["result"])
+        print("both run ->", both_run["ok"], both_run["version"], both_run["result"])
         assert both_run["ok"] and both_run["result"]["length"] == 2, both_run
         both_started = call("serve_capability", {"name": BOTH_NAME, "action": "start"})
         print("both serve ->", both_started["ok"], both_started.get("status"))

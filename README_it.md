@@ -285,7 +285,9 @@ alle modalità. `ENTRYPOINT` è stato rinominato in
 `CLI_ENTRYPOINT`/`WEB_ENTRYPOINT`.
 
 Il frontmatter di `SKILL.md` contiene solo `name` e `description`; i campi di deployment vivono in
-`deploy.py`. L'entrypoint CLI legge **un oggetto JSON su stdin** e scrive **un valore JSON su
+`deploy.py`. Una push viene rifiutata quando `SKILL.md` supera gli 8192 byte o la
+`description` del frontmatter supera i 2000 caratteri; il fallimento riporta la dimensione
+misurata e il limite. L'entrypoint CLI legge **un oggetto JSON su stdin** e scrive **un valore JSON su
 stdout**, exit 0. La diagnostica va su stderr. `{"error": "..."}` è un fallimento gestito. Un exit
 non zero, un timeout o un output non parsabile sono una chiamata fallita.
 

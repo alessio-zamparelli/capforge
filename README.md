@@ -276,7 +276,9 @@ both modes and declares both entrypoints. The declared entrypoints must match th
 modes. `ENTRYPOINT` was renamed to `CLI_ENTRYPOINT`/`WEB_ENTRYPOINT`.
 
 `SKILL.md` frontmatter carries only `name` and `description`; the deployment fields live in
-`deploy.py`. The CLI entrypoint reads **one JSON object on stdin** and writes **one JSON value on
+`deploy.py`. A push is refused when `SKILL.md` exceeds 8192 bytes or the frontmatter `description`
+exceeds 2000 characters; the failure names the measured size and the limit. The CLI entrypoint
+reads **one JSON object on stdin** and writes **one JSON value on
 stdout**, exit 0. Diagnostics go to stderr. `{"error": "..."}` is a handled failure. A non-zero
 exit, timeout or unparseable output is a failed call.
 

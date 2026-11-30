@@ -63,10 +63,10 @@ def _web_cap_source(name: str, extra: str = "") -> str:
 
 
 def _make_web_cap(env, name: str, *, tag: str = "v1", extra: str = "") -> None:
-    _, server, _, _ = env
+    _, server, _, core = env
     made = server.scaffold_capability(name, f"{name} web service.", kind="web")
     assert made["ok"], made
-    app_py = Path(made["path"]) / "app.py"
+    app_py = core.cap_path(name) / "app.py"
     app_py.write_text(_web_cap_source(name, extra), encoding="utf-8")
     tested = server.test_capability(name)
     assert tested["ok"], tested
@@ -75,10 +75,10 @@ def _make_web_cap(env, name: str, *, tag: str = "v1", extra: str = "") -> None:
 
 
 def _make_hybrid_cap(env, name: str, *, tag: str = "v1") -> None:
-    _, server, _, _ = env
+    _, server, _, core = env
     made = server.scaffold_capability(name, f"{name} hybrid service.", kind="both")
     assert made["ok"], made
-    root = Path(made["path"])
+    root = core.cap_path(name)
     (root / "app.py").write_text(_web_cap_source(name), encoding="utf-8")
     tested = server.test_capability(name)
     assert tested["ok"], tested
@@ -107,14 +107,14 @@ def test_web_lifecycle_proxy_and_restart(env):
     assert started["ok"], started
     assert started["status"] == "running"
     assert started["url"].endswith("/cap/websvc/")
-    assert {e["path"] for e in started["endpoints"]} == {"/", "/health"}
+    assert {e[0] for e in started["endpoints"]} == {"GET /", "GET /health"}
 
     code, body = _asgi_get(web, "/cap/websvc/health")
     assert code == 200 and '"healthy":true' in body.replace(" ", ""), body
     assert web._registry_record("websvc")["desired"] == "start"
 
     # A draft edit must not affect the running instance (pinned to the tag).
-    app_py = Path(server.get_capability("websvc")["path"]) / "app.py"
+    app_py = _core.cap_path("websvc") / "app.py"
     app_py.write_text("raise SystemExit(1)\n", encoding="utf-8")
     status = server.serve_capability("websvc", action="status")
     assert status["status"] == "running"
@@ -154,8 +154,6 @@ def test_hybrid_runs_cli_and_serves_web(env):
     run = server.run_capability("hybrid", {"text": "xy"})
     assert run["ok"], run
     assert run["result"] == {"text": "xy", "length": 2}
-    assert run["kind"] == "both"
-    assert run["cli_entrypoint"] == "main.py"
 
     stopped = server.serve_capability("hybrid", action="stop")
     assert stopped["status"] == "stopped"
@@ -215,12 +213,12 @@ def test_serve_refuses_draft_and_cli(env):
 
 
 def test_boot_probe_blocks_promotion_of_dead_app(env):
-    _, server, _, _ = env
+    _, server, _, core = env
     made = server.scaffold_capability("deadweb", "Fails at boot.", kind="web")
     assert made["ok"]
-    app_py = Path(made["path"]) / "app.py"
+    app_py = core.cap_path("deadweb") / "app.py"
     app_py.write_text("import nonexistent_module_xyz\napp = None\n", encoding="utf-8")
-    (Path(made["path"]) / "tests" / "test_scaffold.py").unlink()
+    (core.cap_path("deadweb") / "tests" / "test_scaffold.py").unlink()
     tested = server.test_capability("deadweb")
     assert tested["ok"] is False
     assert "boot" in str(tested.get("tests", {}).get("stderr", "")).lower()
@@ -239,7 +237,7 @@ def test_stop_kills_whole_process_group(env):
     _make_web_cap(env, "groupkill", extra=extra)
     started = server.serve_capability("groupkill", action="start")
     assert started["status"] == "running"
-    pid = started["pid"]
+    pid = web._registry_record("groupkill")["pid"]
     children = _descendants(pid)
     assert children, "expected the web child to have spawned a grandchild"
     stopped = server.serve_capability("groupkill", action="stop")
@@ -253,7 +251,7 @@ def test_call_leaves_no_daemon_behind(env):
     """Double-forked daemon escape is adopted by the subreaper and swept."""
     root, server, _, core = env
     assert server.scaffold_capability("daemon", "Spawns a daemon.")["ok"]
-    main = Path(server.get_capability("daemon")["path"]) / "main.py"
+    main = core.cap_path("daemon") / "main.py"
     main.write_text(
         "import json, os, sys\n"
         "if os.fork() > 0:\n"
@@ -283,7 +281,7 @@ def test_owned_web_children_survive_sweeps(env):
     _make_web_cap(env, "ownedsvc")
     started = server.serve_capability("ownedsvc", action="start")
     assert started["status"] == "running"
-    pid = started["pid"]
+    pid = web._registry_record("ownedsvc")["pid"]
     assert pid in set(_direct_children(os.getpid()))
     for _ in range(3):
         assert core.sweep_stray_children() == [], "the sweep killed an owned instance"
@@ -291,7 +289,7 @@ def test_owned_web_children_survive_sweeps(env):
 
 
 def test_prune_stops_pinned_instance_without_deadlock(env, monkeypatch):
-    _, server, web, _core = env
+    _, server, web, core = env
     # keep=1 makes a single new tag push v1 out of the window; _prune never
     # drops the active tag, so v1 is still the victim.
     monkeypatch.setenv("CAPFORGE_KEEP_TAGS", "1")
@@ -301,7 +299,7 @@ def test_prune_stops_pinned_instance_without_deadlock(env, monkeypatch):
     # The instance stays pinned to v1 because there is no restart, so pruning
     # v1 must stop it. prune runs while holding cap_lock(name); stop_pinned
     # must not reacquire it.
-    app_py = Path(server.get_capability("pruned")["path"]) / "app.py"
+    app_py = core.cap_path("pruned") / "app.py"
     app_py.write_text(
         _web_cap_source(
             "pruned",
@@ -380,13 +378,13 @@ def test_console_control_round_trip(env, monkeypatch):
 
 
 def test_console_detail_logs_rollback_and_delete(env, monkeypatch):
-    _, server, web, _core = env
+    _, server, web, core = env
     monkeypatch.setenv("CAPFORGE_WEB_TOKEN", "ops-token")
     assert server.scaffold_capability("ops", "An operator cap.")["ok"]
     from capforge import versioning
 
     versioning.promote("ops", tag="v1")
-    main = Path(server.get_capability("ops")["path"]) / "main.py"
+    main = core.cap_path("ops") / "main.py"
     main.write_text(main.read_text(encoding="utf-8") + "\n# v2\n", encoding="utf-8")
     versioning.promote("ops", tag="v2")
 
@@ -586,10 +584,10 @@ def test_env_change_restarts_running_web_cap(env, monkeypatch):
 
 
 def test_env_api_validates_declared_types(env, monkeypatch):
-    _, server, web, _core = env
+    _, server, web, core = env
     made = server.scaffold_capability("typedenv", "Typed env.", kind="web")
     assert made["ok"], made
-    deploy = Path(made["path"]) / "deploy.py"
+    deploy = core.cap_path("typedenv") / "deploy.py"
     deploy.write_text(
         deploy.read_text(encoding="utf-8").replace(
             "# API_KEY: str", "TIMEOUT: int = 30\n    DEBUG: bool"
@@ -633,13 +631,13 @@ def test_env_api_validates_declared_types(env, monkeypatch):
 
 
 def test_served_venv_survives_venv_gc(env):
-    _, server, web, _core = env
+    _, server, web, core = env
     _make_web_cap(env, "vengc")
     started = server.serve_capability("vengc", action="start")
     assert started["status"] == "running"
     # Change the draft's packages so a promote creates a NEW requirement set,
     # then promote twice to trigger pruning + venv GC of the old set.
-    skill = Path(server.get_capability("vengc")["path"]) / "SKILL.md"
+    skill = core.cap_path("vengc") / "SKILL.md"
     skill.write_text(
         skill.read_text(encoding="utf-8").replace(
             "packages: [fastapi, uvicorn, httpx]",
@@ -728,7 +726,7 @@ def test_share_approval_gates_web_start_and_revoke_restarts(env):
     root, server, web, core = env
     made = server.scaffold_capability("shared_web", "Web service with a share.", kind="web")
     assert made["ok"], made
-    cap = Path(made["path"])
+    cap = core.cap_path("shared_web")
     (cap / "app.py").write_text(
         _web_cap_source(
             "shared_web",

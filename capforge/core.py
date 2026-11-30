@@ -59,8 +59,9 @@ MAX_CAPTURE_BYTES = 256 * 1024
 DEFAULT_SANDBOX = "require"
 DEFAULT_LOG_MAX_BYTES = 1024 * 1024
 DEFAULT_LOG_TAIL_BYTES = 64 * 1024
-# MCP responses stay small; a repository may legally contain thousands of files.
-MAX_LISTED_FILES = 500
+# A push must stay reviewable by the model: SKILL.md is an index, the description one paragraph.
+MAX_DESCRIPTION_CHARS = 2000
+MAX_SKILL_BYTES = 8 * 1024
 HASH_CHUNK_BYTES = 1024 * 1024
 
 # prctl(PR_SET_CHILD_SUBREAPER): detached grandchildren of capability calls
@@ -830,6 +831,28 @@ def _validate_project(path: Path) -> str | None:
             f"got {requires!r}"
         )
     return None
+
+
+def skill_limits_error(path: Path, description: str) -> str | None:
+    """Push-time size limits; the model sees this verbatim and fixes the file."""
+    skill = path / "SKILL.md"
+    problems: list[str] = []
+    try:
+        size = skill.stat().st_size
+    except OSError:
+        size = None  # a missing SKILL.md is already reported by the loader
+    if size is not None and size > MAX_SKILL_BYTES:
+        problems.append(
+            f"SKILL.md is {size} bytes; the limit is {MAX_SKILL_BYTES} bytes (8 KiB). "
+            "Keep it an index and move detail into code, tests or docs files."
+        )
+    length = len(description or "")
+    if length > MAX_DESCRIPTION_CHARS:
+        problems.append(
+            f"SKILL.md frontmatter description is {length} characters; the limit is "
+            f"{MAX_DESCRIPTION_CHARS}. Shorten it to one paragraph."
+        )
+    return "\n".join(problems) or None
 
 
 def valid_env_name(name: str) -> str:
@@ -2264,18 +2287,19 @@ class ExecResult:
     timed_out: bool = False
     result: Any = None
 
-    def as_dict(self) -> dict[str, Any]:
-        out = {
-            "ok": self.ok,
-            "exit_code": self.exit_code,
-            "duration_ms": self.duration_ms,
-            "stdout": self.stdout[-4000:],
-            "stderr": self.stderr[-4000:],
-        }
-        if self.timed_out:
-            out["timed_out"] = True
+    def as_dict(self, *, compact: bool = False) -> dict[str, Any]:
+        """Result for MCP/CLI. `compact` drops the echo the model already has."""
+        out: dict[str, Any] = {"ok": self.ok, "duration_ms": self.duration_ms}
+        if self.exit_code:
+            out["exit_code"] = self.exit_code
         if self.result is not None:
             out["result"] = self.result
+        if not compact or self.result is None:
+            out["stdout"] = self.stdout[-4000:]
+        if self.stderr or not compact:
+            out["stderr"] = self.stderr[-4000:]
+        if self.timed_out:
+            out["timed_out"] = True
         return out
 
 

@@ -20,13 +20,11 @@ from .core import (
     CapError,
     cap_path,
     caps_dir,
-    data_dir,
     env_status,
     execute,
     git_timeout,
     install_timeout,
     keep_tags,
-    list_files,
     load_capability,
     load_capability_at,
     log_max_bytes,
@@ -118,6 +116,28 @@ def _env_caps(cap) -> list:
     return caps
 
 
+def _compact_env(env: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Only what the operator must set: name, required, configured. No values."""
+    return [
+        {"name": e.get("name"), "required": e.get("required"), "configured": e.get("configured")}
+        for e in env
+    ]
+
+
+def _compact_shares(shares: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Declared vs approved shares for one capability."""
+    return [
+        {key: s.get(key) for key in ("name", "requested", "access", "state")} for s in shares
+    ]
+
+
+def _compact_pending_delete(pending: Any) -> dict[str, Any] | None:
+    """Only when set: requested_at and reason (the actor is not useful to the model)."""
+    if not isinstance(pending, dict):
+        return None
+    return {"requested_at": pending.get("requested_at"), "reason": pending.get("reason") or ""}
+
+
 def _actor(ctx: Context | None) -> dict[str, Any]:
     if ctx is None:
         return {}
@@ -199,10 +219,7 @@ def list_capabilities() -> dict:
             {
                 "name": cap.name,
                 "description": cap.description,
-                "kind": cap.kind,
                 "modes": list(cap.modes),
-                "runs_cli": cap.runs_cli,
-                "serves_web": cap.serves_web,
                 "data": cap.data,
                 "active": active.get("tag"),
                 "draft_ready": cap.draft_ready,
@@ -214,12 +231,11 @@ def list_capabilities() -> dict:
                 ),
                 "tags": len(state.get("tags") or []),
                 "git_url": _git_url(cap.name),
-                "pending_delete": state.get("pending_delete"),
-                "env": env_status(cap.name, caps_for),
-                "shares": core.share_status(cap.name, caps_for),
+                "pending_delete": _compact_pending_delete(state.get("pending_delete")),
+                "shares": _compact_shares(core.share_status(cap.name, caps_for)),
             }
         )
-    return {"ok": True, "caps_dir": str(caps_dir()), "count": len(out), "capabilities": out}
+    return {"ok": True, "count": len(out), "capabilities": out}
 
 
 @mcp.tool
@@ -230,35 +246,25 @@ def get_capability(name: str) -> dict:
         return err
     state = versioning.read_state(cap.name)
     caps_for = _env_caps(cap)
-    files = list_files(cap.path, limit=core.MAX_LISTED_FILES + 1)
-    files_truncated = len(files) > core.MAX_LISTED_FILES
     return {
         "ok": True,
         "name": cap.name,
-        "path": str(cap.path),
         "git_url": _git_url(cap.name),
         "description": cap.description,
-        "kind": cap.kind,
         "modes": list(cap.modes),
-        "runs_cli": cap.runs_cli,
-        "serves_web": cap.serves_web,
         "data": cap.data,
         "cli_entrypoint": cap.cli_entrypoint,
         "web_entrypoint": cap.web_entrypoint,
-        "env": env_status(cap.name, caps_for),
-        "shares": core.share_status(cap.name, caps_for),
+        "env": _compact_env(env_status(cap.name, caps_for)),
+        "shares": _compact_shares(core.share_status(cap.name, caps_for)),
         "draft_ready": cap.draft_ready,
         "draft_error": cap.error,
-        "draft_hash": tree_hash(cap.path) if cap.path.is_dir() else None,
-        "files": files[: core.MAX_LISTED_FILES],
-        "files_truncated": files_truncated,
-        "file_count": None if files_truncated else len(files),
-        "pending_delete": state.get("pending_delete"),
+        "pending_delete": _compact_pending_delete(state.get("pending_delete")),
         "skill_md": (cap.path / "SKILL.md").read_text(encoding="utf-8", errors="replace")
         if (cap.path / "SKILL.md").is_file()
         else None,
-        "active": state.get("active"),
-        "tags": state.get("tags") or [],
+        "active": (state.get("active") or {}).get("tag"),
+        "tags": [t.get("tag") for t in state.get("tags") or []],
     }
 
 
@@ -285,9 +291,10 @@ def scaffold_capability(name: str, description: str, kind: str = "cli") -> dict:
         return _fail(f"Could not scaffold {name!r}: {exc}")
     result["ok"] = True
     result["next"] = (
-        "Call staging(name, action='token'), clone git_url with Basic auth, edit, "
-        "uv add/uv lock, commit, push HEAD:main, then poll staging(name, action='latest'). "
-        "The scaffold includes tests/test_scaffold.py; keep or replace it."
+        "Call staging(name, action='token'), then clone git_url with Basic auth and GIT_PAGER=cat "
+        "so output is not paged. Edit, uv add/uv lock, commit, push HEAD:main, then poll "
+        "staging(name, action='latest'). The scaffold includes tests/test_scaffold.py; keep or "
+        "replace it."
     )
     return result
 
@@ -393,19 +400,9 @@ def run_capability(name: str, args: dict | None = None) -> dict:
     except CapError as exc:
         return _fail(str(exc))
 
-    out = result.as_dict()
-    out.update(
-        {
-            "name": name,
-            "version": tag or "draft",
-            "mode": mode,
-            "kind": source_cap.kind,
-            "cli_entrypoint": source_cap.cli_entrypoint,
-            "env": "uv",
-            "content_hash": str((active.get("content_hash") if tag else tree_hash(source)) or "")[:12],
-            "data_dir": str(data_dir(name, tag)),
-        }
-    )
+    out = result.as_dict(compact=True)
+    out["version"] = tag or "draft"
+    out["mode"] = mode
     if mode == "draft":
         out["warning"] = "Running the unpromoted scaffold draft; push a green commit to promote."
         if source_cap.env:
@@ -417,8 +414,11 @@ def run_capability(name: str, args: dict | None = None) -> dict:
 
 
 @mcp.tool
-def serve_capability(name: str, action: str = "status", tail: int | None = None) -> dict:
-    """Start, stop, restart, inspect or read logs for the ACTIVE tag's web entrypoint."""
+def serve_capability(
+    name: str, action: str = "status", tail: int | None = None, show_logs: bool = False
+) -> dict:
+    """Start, stop, restart, inspect or read logs for the ACTIVE tag's web entrypoint.
+    Pass show_logs=True to include the served log tail on status."""
     if RUNTIME_TRANSPORT == "stdio":
         return _fail(
             "web serving requires HTTP transport: run `capforge serve` without "
@@ -442,6 +442,16 @@ def serve_capability(name: str, action: str = "status", tail: int | None = None)
             "hint",
             "Restart after the next promotion to move the instance to the new tag.",
         )
+    if action != "logs":
+        result.pop("name", None)
+        result.pop("pid", None)
+        result.pop("port", None)
+        if "endpoints" in result:
+            result["endpoints"] = [
+                [f"{e['method']} {e['path']}", e.get("summary") or ""] for e in result["endpoints"]
+            ]
+        if not show_logs:
+            result.pop("log_tail", None)
     return result
 
 
@@ -466,13 +476,27 @@ def staging(
             user = minted.get("basic_username") or "git"
             minted["hint"] = (
                 f"Use Basic auth only: username {user!r}, password the token. "
-                "git -c credential.helper='!f() { echo username=$BASIC_USERNAME; "
-                "echo password=$TOKEN; }; f' clone \"$GIT_URL\""
+                "GIT_PAGER=cat git -c credential.helper='!f() { echo "
+                "username=$BASIC_USERNAME; echo password=$TOKEN; }; f' clone "
+                "\"$GIT_URL\""
             )
             return minted
         if action == "latest":
             data = staging_service.latest(name)
-            data.update({"ok": True, "name": name, "git_url": _git_url(name)})
+            log = staging_service.read_log(name, "pipeline", tail if tail is not None else 2000)
+            data["log_tail"] = log["text"]
+            data["log_bytes"] = log["bytes"]
+            data["log_truncated"] = log["truncated"]
+            data.pop("actor", None)
+            data.pop("auth_method", None)
+            data.pop("basic_username", None)
+            data.pop("name", None)
+            git_source = data.get("git_source") or {}
+            data["git_source"] = {
+                "ref": git_source.get("ref"),
+                "subject": git_source.get("subject"),
+            }
+            data.update({"ok": True, "git_url": _git_url(name)})
             return data
         if action == "logs":
             data = staging_service.read_log(name, kind, tail)

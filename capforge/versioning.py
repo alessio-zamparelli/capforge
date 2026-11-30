@@ -348,11 +348,7 @@ def list_tags(name: str) -> dict[str, Any]:
                 "tag": t.get("tag"),
                 "created_at": t.get("created_at"),
                 "content_hash": (t.get("content_hash") or "")[:12],
-                "packages": t.get("packages") or [],
-                "kind": t.get("kind") or "cli",
                 "modes": t.get("modes") or [],
-                "cli_entrypoint": t.get("cli_entrypoint") or "",
-                "web_entrypoint": t.get("web_entrypoint") or "",
                 "note": t.get("note") or "",
                 "active": t.get("tag") == active,
             }

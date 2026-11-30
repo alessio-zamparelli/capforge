@@ -502,6 +502,9 @@ def _run_pipeline(
             cap = core.load_capability_at(name, tree)
             if cap.error:
                 raise core.CapError(f"pushed tree is not runnable: {cap.error}")
+            limits = core.skill_limits_error(tree, cap.description)
+            if limits:
+                raise core.CapError(f"pushed tree exceeds the size limits:\n{limits}")
             _set(name, staging_id, "testing", sha=sha)
             tested = core.run_tests(cap, tree)
             append_log(

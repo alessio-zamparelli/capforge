@@ -90,7 +90,9 @@ never let `CapError` escape to MCP.
     AGENTS.md           the full loop for the model; covers CLI and web
 ```
 
-`SKILL.md` frontmatter is `name` + `description`; the body is instructions. `deploy.py` is the
+`SKILL.md` frontmatter is `name` + `description`; the body is instructions. A push is refused
+when `SKILL.md` exceeds 8192 bytes or the frontmatter `description` exceeds 2000 characters; the
+failure names the measured size and the limit. `deploy.py` is the
 machine-readable contract: literal `KIND` (`"cli"`, `"web"`, or a list of both), the matching
 `CLI_ENTRYPOINT`/`WEB_ENTRYPOINT`, optional `APP`, `DATA` (`"version"`/`"shared"`), a literal
 `SHARES` dict of folder → `ro`/`rw` requests, plus an

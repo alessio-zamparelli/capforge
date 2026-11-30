@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -10,6 +11,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+from capforge import core
 
 pytestmark = pytest.mark.slow
 
@@ -93,34 +96,37 @@ def test_scaffold_creates_uv_project_and_repo(env):
     _, s = env
     res = s.scaffold_capability("hello", "Measures a string.")
     assert res["ok"], res
-    root = Path(res["path"])
+    root = core.cap_path("hello")
     assert (root / "SKILL.md").is_file()
     assert (root / "deploy.py").is_file()
     assert (root / "main.py").is_file()
     assert (root / "pyproject.toml").is_file()
     assert (root / "uv.lock").is_file()
     assert (root / ".python-version").read_text().strip() == "3.14"
-    assert (Path(res["git_url"]).name if False else res["git_url"]).endswith("/git/hello.git")
+    assert res["git_url"].endswith("/git/hello.git")
+    assert set(res) == {"ok", "name", "git_url", "sha", "modes", "python", "next"}
+    assert re.fullmatch(r"[0-9a-f]{40}", res["sha"])
+    assert res["modes"] == ["cli"]
+    for key in ("path", "kind", "files", "files_truncated"):
+        assert key not in res
     listed = s.list_capabilities()
     assert listed["count"] == 1
     assert listed["capabilities"][0]["draft_ready"] is True
 
 
-def test_scaffold_lists_generated_files(env):
+def test_scaffold_writes_generated_files(env):
     _, s = env
     made = s.scaffold_capability("hello", "d")
     assert made["ok"], made
-    assert "tests/test_scaffold.py" in made["files"]
-    assert "deploy.py" in made["files"]
-    detail = s.get_capability("hello")
-    assert "tests/test_scaffold.py" in detail["files"]
-    assert "deploy.py" in detail["files"]
-    deploy = (Path(made["path"]) / "deploy.py").read_text(encoding="utf-8")
+    root = core.cap_path("hello")
+    assert (root / "tests" / "test_scaffold.py").is_file()
+    assert (root / "deploy.py").is_file()
+    deploy = (root / "deploy.py").read_text(encoding="utf-8")
     assert 'KIND = ["cli"]' in deploy
     assert 'CLI_ENTRYPOINT = "main.py"' in deploy
-    assert "pydantic" in (Path(made["path"]) / "pyproject.toml").read_text(encoding="utf-8")
-    assert "entrypoint:" not in (Path(made["path"]) / "SKILL.md").read_text(encoding="utf-8")
-    test_source = (Path(made["path"]) / "tests" / "test_scaffold.py").read_text(encoding="utf-8")
+    assert "pydantic" in (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert "entrypoint:" not in (root / "SKILL.md").read_text(encoding="utf-8")
+    test_source = (root / "tests" / "test_scaffold.py").read_text(encoding="utf-8")
     assert "anyio" not in test_source
     assert "from main import handle" in test_source
     assert "import main as entrypoint" in test_source
@@ -129,7 +135,9 @@ def test_scaffold_lists_generated_files(env):
 
     web = s.scaffold_capability("webscaffold", "web", kind="web")
     assert web["ok"]
-    web_test = (Path(web["path"]) / "tests" / "test_scaffold.py").read_text(encoding="utf-8")
+    web_test = (core.cap_path("webscaffold") / "tests" / "test_scaffold.py").read_text(
+        encoding="utf-8"
+    )
     assert "anyio" not in web_test
     assert "asyncio" in web_test
 
@@ -171,7 +179,7 @@ def test_hybrid_scaffold_runs_cli_and_serves_web(env):
     _, s = env
     made = s.scaffold_capability("hybrid", "Both surfaces.", kind="both")
     assert made["ok"], made
-    root = Path(made["path"])
+    root = core.cap_path("hybrid")
     assert (root / "main.py").is_file()
     assert (root / "app.py").is_file()
     deploy = (root / "deploy.py").read_text(encoding="utf-8")
@@ -189,8 +197,6 @@ def test_hybrid_scaffold_runs_cli_and_serves_web(env):
     run = s.run_capability("hybrid", {"text": "abc"})
     assert run["ok"], run
     assert run["result"] == {"text": "abc", "length": 3}
-    assert run["kind"] == "both"
-    assert run["cli_entrypoint"] == "main.py"
 
     promo = s.promote_capability("hybrid", tag="v1")
     assert promo["ok"], promo
@@ -200,21 +206,21 @@ def test_hybrid_scaffold_runs_cli_and_serves_web(env):
     assert promo["web_entrypoint"] == "app.py"
 
     detail = s.get_capability("hybrid")
-    assert detail["runs_cli"] is True and detail["serves_web"] is True
+    assert detail["modes"] == ["cli", "web"]
     assert detail["cli_entrypoint"] == "main.py"
     assert detail["web_entrypoint"] == "app.py"
     listed = s.list_capabilities()["capabilities"][0]
-    assert listed["runs_cli"] is True and listed["serves_web"] is True
+    assert listed["modes"] == ["cli", "web"]
 
 
 def test_run_draft_builds_uv_env(env):
-    _, s = env
+    root, s = env
     assert s.scaffold_capability("hello", "d")["ok"]
     res = s.run_capability("hello", {"text": "abc"})
     assert res["ok"], res
     assert res["mode"] == "draft"
     assert res["result"] == {"text": "abc", "length": 3}
-    assert "state/venvs/hello" in res.get("data_dir", "").replace("data", "venvs")
+    assert (root / "state" / "venvs" / "hello").is_dir()
 
 
 def test_versioning_promote_and_rollback(env):
@@ -280,6 +286,61 @@ def test_pipeline_red_tests_leave_active_untouched(env):
     assert state["tag"] is None
     assert s.run_capability("hello", {"text": "a"})["result"] == active_before
     assert s.run_capability("hello", {"text": "a"})["version"] == "v1"
+
+
+def test_pipeline_refuses_oversize_skill_md(env):
+    root, s = env
+    assert s.scaffold_capability("hello", "d")["ok"]
+    from capforge import staging, versioning
+
+    versioning.promote("hello", tag="v1")
+
+    def mutate(work: Path) -> None:
+        (work / "SKILL.md").write_text(
+            "---\ndescription: d\n---\n" + "x" * (8192 + 100), encoding="utf-8"
+        )
+
+    sha = _commit_to_main("hello", mutate)
+    staging.start("hello", sha, {"id": "tester"}, "too big")
+    state = _wait("hello")
+    assert state["state"] == "failed", state
+    assert state["tag"] is None
+    assert "8192" in (state.get("error") or "")
+    # The active tag did not move.
+    assert s.run_capability("hello", {"text": "a"})["version"] == "v1"
+
+
+def test_run_capability_compact_payload(env):
+    """run_capability returns only what the model does not already have.
+
+    Valid JSON output: `result` without a stdout/stderr echo. Non-JSON output:
+    `stdout` is kept as the diagnostic, `ok` is false and the parse error is
+    explained in `stderr`.
+    """
+    root, s = env
+    assert s.scaffold_capability("hello", "d")["ok"]
+
+    # The scaffolded CLI answers with valid JSON: the result carries the parsed
+    # value, with no stdout/stderr echo and no exit_code (it is zero).
+    run = s.run_capability("hello", {"text": "abc"})
+    assert run["ok"] is True
+    assert run["result"] == {"text": "abc", "length": 3}
+    assert run["version"] == "draft"
+    assert run["mode"] == "draft"
+    assert "stdout" not in run
+    assert "stderr" not in run
+    assert "exit_code" not in run
+
+    # A CLI that prints non-JSON fails the call. The draft is edited directly:
+    # a non-JSON push would never be promoted because the pipeline tests fail.
+    main = core.cap_path("hello") / "main.py"
+    main.write_text("print('not json')\n", encoding="utf-8")
+    run = s.run_capability("hello", {"text": "abc"})
+    assert run["ok"] is False
+    assert run["stdout"].strip() == "not json"
+    assert "stdout is not valid JSON" in run["stderr"]
+    assert "result" not in run
+    assert "exit_code" not in run
 
 
 def test_staging_token_and_auth(env):

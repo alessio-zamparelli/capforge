@@ -22,7 +22,8 @@ Promotion is automatic on a green pipeline. `install_packages`, `test_capability
 
 ## Layout
 
-    SKILL.md            name, description and instructions; no deployment fields
+    SKILL.md            name, description and instructions; no deployment fields;
+                        <= 8192 bytes, frontmatter description <= 2000 chars
     deploy.py           deployment descriptor: KIND, CLI_ENTRYPOINT, WEB_ENTRYPOINT,
                         APP, DATA, SHARES, LLM, AUTH and Env
     pyproject.toml      requires-python = ">=3.14,<3.15"; dependencies
@@ -158,5 +159,7 @@ pointer without touching the draft or repository. The push pipeline is the only 
 - Be deterministic for `DATA = "version"`: same args plus the same data, same result.
 - Leave nothing running; a resident service lists `"web"` in `KIND` and is served with
   `serve_capability`.
+- Keep `SKILL.md` under 8192 bytes and its frontmatter `description` under 2000 characters; a
+  push over either limit fails with the measured size.
 - Landlock confines filesystem access to your code/venv, system libraries, your data dirs and
   approved share folders; network/CPU/memory are not confined.

@@ -1170,28 +1170,110 @@ def test_mcp_detail_reports_env_status_without_values(tmp_path, monkeypatch):
 
     listed = server.list_capabilities()
     assert "sekrit-value" not in json.dumps(listed)
-    assert listed["capabilities"][0]["env"][0]["configured"] is True
+    assert "env" not in listed["capabilities"][0]
+    assert "caps_dir" not in listed
 
 
-def test_get_capability_bounds_the_file_list(tmp_path, monkeypatch):
+def test_skill_limits_and_scaffold_description_ceiling(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from capforge import server
+
+    def _cap(name: str, description: str = "d", skill_size: int | None = None) -> Path:
+        cap = tmp_path / "caps" / name
+        cap.mkdir(parents=True)
+        (cap / "SKILL.md").write_text(
+            "x" * skill_size if skill_size is not None else f"---\ndescription: {description}\n---\n",
+            encoding="utf-8",
+        )
+        return cap
+
+    # 2000 chars and 8192 bytes are allowed; one over either limit is refused,
+    # naming the measured value and the limit.
+    assert core.skill_limits_error(_cap("ok"), "d") is None
+    assert core.skill_limits_error(_cap("desc"), "d" * 2000) is None
+    error = core.skill_limits_error(_cap("desc2"), "d" * 2001)
+    assert error and "2001" in error and "2000" in error
+    skill_error = core.skill_limits_error(_cap("skill", skill_size=8192 + 1), "d")
+    assert skill_error and "8192" in skill_error
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    result = server.scaffold_capability("oversized", "d" * 2001)
+    assert result["ok"] is False and "2000" in result["error"]
+
+
+def test_get_capability_compacts_env_and_tags(tmp_path, monkeypatch):
     from capforge import server
 
     monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
     monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(core, "MAX_LISTED_FILES", 2)
-    cap = tmp_path / "caps" / "demo"
-    cap.mkdir(parents=True)
-    (cap / "main.py").write_text("print(1)\n", encoding="utf-8")
-    _skill(cap)
-    _deploy(cap)
-    for name in ("a.txt", "b.txt", "c.txt"):
-        (cap / name).write_text(name, encoding="utf-8")
+    _env_cap(tmp_path / "caps")
+    core.set_cap_env("demo", "API_KEY", "sekrit-value")
 
     detail = server.get_capability("demo")
     assert detail["ok"] is True
-    assert detail["files_truncated"] is True
-    assert detail["file_count"] is None
-    assert len(detail["files"]) == 2
+    assert detail["env"][0] == {
+        "name": "API_KEY",
+        "required": True,
+        "configured": True,
+    }
+    assert "sekrit-value" not in json.dumps(detail)
+    for key in ("path", "kind", "runs_cli", "serves_web", "files", "files_truncated", "file_count",
+                "draft_hash"):
+        assert key not in detail
+    assert detail["active"] is None
+    assert detail["tags"] == []
+
+    listed = server.list_capabilities()
+    assert "env" not in listed["capabilities"][0]
+    assert "kind" not in listed["capabilities"][0]
+    assert "runs_cli" not in listed["capabilities"][0]
+    assert "serves_web" not in listed["capabilities"][0]
+    assert "caps_dir" not in listed
+    assert "requested_by" not in json.dumps(listed["capabilities"][0]["pending_delete"])
+    assert "approved_at" not in json.dumps(listed["capabilities"][0]["shares"])
+    assert "weaker" not in json.dumps(listed["capabilities"][0]["shares"])
+
+
+def test_exec_result_as_dict_compact():
+    # Valid JSON result: the compact dict carries only result, ok and duration; the
+    # stdout/stderr echo the model already has is dropped.
+    good = core.ExecResult(
+        ok=True, exit_code=0, stdout='{"a": 1}', stderr="", duration_ms=10, result={"a": 1}
+    )
+    assert good.as_dict(compact=True) == {"ok": True, "duration_ms": 10, "result": {"a": 1}}
+
+    # Non-JSON output: stdout is kept (it is the diagnostic), no result, no stderr echo.
+    bad = core.ExecResult(ok=False, exit_code=0, stdout="not json", stderr="", duration_ms=10)
+    d = bad.as_dict(compact=True)
+    assert d["stdout"] == "not json" and "result" not in d and "stderr" not in d
+
+    # Non-zero exit with valid JSON: exit_code kept, result kept, no stdout echo.
+    err = core.ExecResult(
+        ok=False, exit_code=2, stdout='{"ok": false}', stderr="", duration_ms=5, result={"ok": False}
+    )
+    d = err.as_dict(compact=True)
+    assert d["exit_code"] == 2 and d["result"] == {"ok": False} and "stdout" not in d
+
+    # Non-empty stderr is always kept in compact mode; a timeout keeps it and timed_out.
+    err2 = core.ExecResult(ok=False, exit_code=1, stdout="", stderr="boom", duration_ms=5)
+    d = err2.as_dict(compact=True)
+    assert d["stderr"] == "boom" and d["stdout"] == ""
+
+    timed = core.ExecResult(
+        ok=False, exit_code=None, stdout="", stderr="Timed out after 60s",
+        duration_ms=60000, timed_out=True,
+    )
+    d = timed.as_dict(compact=True)
+    assert d["timed_out"] is True and d["stderr"] == "Timed out after 60s"
+
+    # The full form (operator helper) still echoes stdout and stderr. exit_code is
+    # only present when non-zero in both forms.
+    assert good.as_dict() == {
+        "ok": True, "duration_ms": 10,
+        "stdout": '{"a": 1}', "stderr": "", "result": {"a": 1},
+    }
 
 
 def test_project_contract_is_validated(tmp_path):
