@@ -7,6 +7,7 @@ rollback never depends on what the model did to the working copy afterwards.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -44,6 +45,31 @@ SKIP = shutil.ignore_patterns(
     ".git",
 )
 MAX_PRUNED = 100
+# Auto tags look like `v3-20240131-120000`; the number is the bump counter.
+AUTO_TAG_RE = re.compile(r"^v(\d+)(?:-|$)")
+
+
+def _tag_number(tag: str) -> int:
+    """The `vN` counter of an auto tag, or 0 for a tag without one."""
+    match = AUTO_TAG_RE.match(str(tag or ""))
+    return int(match.group(1)) if match else 0
+
+
+def _next_tag(state: dict[str, Any]) -> str:
+    """Mint the next auto tag.
+
+    The counter never goes backwards: pruning drops old tags from `tags`, so
+    `len(tags) + 1` would reuse a number already taken by a pruned tag. We take
+    the highest number ever seen (tags, pruned history and the persisted
+    `version_seq`) and add one.
+    """
+    highest = int(state.get("version_seq") or 0)
+    for entry in list(state.get("tags") or []) + list(state.get("pruned") or []):
+        if isinstance(entry, dict):
+            highest = max(highest, _tag_number(entry.get("tag") or ""))
+    number = highest + 1
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return f"v{number}-{stamp}"
 
 
 def _git(*args: str, cwd: Path) -> tuple[int, str]:
@@ -118,7 +144,10 @@ def promote(
                 "active": active,
             }
 
-        final_tag = tag or f"v{len(tags) + 1}-{time.strftime('%Y%m%d-%H%M%S')}"
+        final_tag = tag or _next_tag(state)
+        # Remember the highest counter we ever handed out, so a later prune
+        # cannot make the next tag reuse it.
+        version_seq = max(int(state.get("version_seq") or 0), _tag_number(final_tag))
         result: dict[str, Any] = {
             "promoted": True,
             "dry_run": dry_run,
@@ -151,7 +180,7 @@ def promote(
 
         tags = [t for t in tags if t.get("tag") != final_tag]
         tags.append(snap)
-        state.update({"active": snap, "tags": tags})
+        state.update({"active": snap, "tags": tags, "version_seq": version_seq})
         pruned = _prune(state, keep_tags())
         write_state(name, state)
 

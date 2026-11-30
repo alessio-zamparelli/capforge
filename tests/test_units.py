@@ -358,6 +358,86 @@ def test_prune_defers_a_version_with_a_live_run(tmp_path, monkeypatch):
     assert [tag["tag"] for tag in state["tags"]] == ["v2"]
 
 
+def _versioning_cap(root, name: str = "demo"):
+    """A minimal, draft-ready capability for promotion tests (no uv needed)."""
+    cap = root / name
+    cap.mkdir(parents=True)
+    (cap / "main.py").write_text("print(1)\n", encoding="utf-8")
+    _project(cap)
+    _skill(cap)
+    _deploy(cap, cli_entrypoint="main.py")
+    return cap
+
+
+def test_auto_tag_numbers_increase_and_are_never_reused(tmp_path, monkeypatch):
+    """Auto tags must bump the vN counter, even after old tags are pruned.
+
+    The counter used to be `len(tags) + 1`, so pruning an old tag made the next
+    promotion reuse a vN that already existed.
+    """
+    from capforge import versioning
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("CAPFORGE_KEEP_TAGS", "1")
+    (tmp_path / "caps").mkdir()
+    cap = _versioning_cap(tmp_path / "caps")
+
+    numbers = []
+    for index in range(4):
+        # The draft must change between promotions, or promote refuses as unchanged.
+        (cap / "main.py").write_text(f"print({index})\n", encoding="utf-8")
+        result = versioning.promote("demo", None)
+        assert result["promoted"] is True, result
+        numbers.append(versioning._tag_number(result["tag"]))
+
+    assert numbers == sorted(numbers)
+    assert len(set(numbers)) == len(numbers), numbers
+    assert numbers == list(range(1, len(numbers) + 1)), numbers
+
+
+def test_auto_tag_counter_survives_a_pruned_history(tmp_path, monkeypatch):
+    """A pruned tag keeps its number out of circulation."""
+    from capforge import versioning
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("CAPFORGE_KEEP_TAGS", "1")
+    (tmp_path / "caps").mkdir()
+    cap = _versioning_cap(tmp_path / "caps")
+
+    (cap / "main.py").write_text("print(1)\n", encoding="utf-8")
+    first = versioning.promote("demo", None)["tag"]
+    assert versioning._tag_number(first) == 1
+
+    state = core.read_state("demo")
+    # Simulate a prune that dropped every tag but the active one.
+    state["tags"] = [t for t in state["tags"] if t["tag"] == state["active"]["tag"]]
+    state["pruned"] = [{"tag": first, "at": 1}]
+    core.write_state("demo", state)
+
+    (cap / "main.py").write_text("print(2)\n", encoding="utf-8")
+    second = versioning.promote("demo", None)["tag"]
+    assert versioning._tag_number(second) > versioning._tag_number(first)
+
+
+def test_explicit_tag_does_not_disturb_the_auto_counter(tmp_path, monkeypatch):
+    """An operator-chosen tag must not make the next auto tag collide."""
+    from capforge import versioning
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "caps").mkdir()
+    cap = _versioning_cap(tmp_path / "caps")
+
+    (cap / "main.py").write_text("print(1)\n", encoding="utf-8")
+    assert versioning.promote("demo", "v7")["tag"] == "v7"
+
+    (cap / "main.py").write_text("print(2)\n", encoding="utf-8")
+    auto = versioning.promote("demo", None)["tag"]
+    assert versioning._tag_number(auto) == 8, auto
+
+
 def test_venv_gc_keeps_the_draft_and_cleans_its_lock(tmp_path, monkeypatch):
     from capforge import versioning
 
