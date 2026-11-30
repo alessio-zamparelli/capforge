@@ -196,7 +196,7 @@ dev = [
 requires-dist = [
     { name = "fastmcp", specifier = ">=4.2.0" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "starlette", specifier = ">=0.41" },
+    { name = "starlette", specifier = ">=1.10.0" },
 ]
 
 [package.metadata.requires-dev]
