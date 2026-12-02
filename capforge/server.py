@@ -7,6 +7,7 @@ import hmac
 import json
 import logging
 import shutil
+import time
 from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -261,7 +262,7 @@ def get_contract() -> dict:
         },
         "loop": (
             "scaffold_capability -> staging(action='token') -> git clone -> edit/uv add/uv lock "
-            "-> commit -> git push -> staging(action='latest'); promotion is automatic on green."
+            "-> commit -> git push -> staging(action='wait'); promotion is automatic on green."
         ),
         "contract": CONTRACT,
     }
@@ -352,9 +353,9 @@ def scaffold_capability(name: str, description: str, kind: str = "cli") -> dict:
     result["ok"] = True
     result["next"] = (
         "Call staging(name, action='token'), then clone git_url with Basic auth and GIT_PAGER=cat "
-        "so output is not paged. Edit, uv add/uv lock, commit, push HEAD:main, then poll "
-        "staging(name, action='latest'). The scaffold includes tests/test_scaffold.py; keep or "
-        "replace it."
+        "so output is not paged. Edit, uv add/uv lock, commit, push HEAD:main, then wait for "
+        "the pipeline with staging(name, action='wait'). The scaffold includes "
+        "tests/test_scaffold.py; keep or replace it."
     )
     return result
 
@@ -517,16 +518,44 @@ def serve_capability(
     return result
 
 
+WAIT_DEFAULT_S = 60
+WAIT_MIN_S = 1
+WAIT_MAX_S = 300
+
+
+def _staging_latest_payload(name: str, tail: int | None) -> dict[str, Any]:
+    """Pipeline state plus bounded log tail, with credential fields stripped."""
+    data = staging_service.latest(name)
+    log = staging_service.read_log(name, "pipeline", tail if tail is not None else 2000)
+    data["log_tail"] = log["text"]
+    data["log_bytes"] = log["bytes"]
+    data["log_truncated"] = log["truncated"]
+    data.pop("actor", None)
+    data.pop("auth_method", None)
+    data.pop("basic_username", None)
+    data.pop("name", None)
+    git_source = data.get("git_source") or {}
+    data["git_source"] = {
+        "ref": git_source.get("ref"),
+        "subject": git_source.get("subject"),
+    }
+    data.update({"ok": True, "git_url": _git_url(name)})
+    return data
+
+
 @mcp.tool
 def staging(
     name: str,
     action: str = "latest",
     kind: str = "pipeline",
     tail: int | None = None,
+    timeout_s: int | None = None,
     ctx: Context | None = None,
 ) -> dict:
     """Git credentials and push feedback. action='token' mints one short-lived token for
     clone and push; action='latest' returns the pipeline state, tag and log tail;
+    action='wait' blocks until the pipeline is terminal or timeout_s (default 60,
+    clamped to 1..300) elapses, returning the same payload plus timed_out;
     action='logs' returns the bounded pipeline or scaffold log."""
     action = str(action).strip().lower() or "latest"
     try:
@@ -544,27 +573,41 @@ def staging(
             )
             return minted
         if action == "latest":
-            data = staging_service.latest(name)
-            log = staging_service.read_log(name, "pipeline", tail if tail is not None else 2000)
-            data["log_tail"] = log["text"]
-            data["log_bytes"] = log["bytes"]
-            data["log_truncated"] = log["truncated"]
-            data.pop("actor", None)
-            data.pop("auth_method", None)
-            data.pop("basic_username", None)
-            data.pop("name", None)
-            git_source = data.get("git_source") or {}
-            data["git_source"] = {
-                "ref": git_source.get("ref"),
-                "subject": git_source.get("subject"),
-            }
-            data.update({"ok": True, "git_url": _git_url(name)})
+            return _staging_latest_payload(name, tail)
+        if action == "wait":
+            raw = int(timeout_s) if timeout_s is not None else WAIT_DEFAULT_S
+            budget = max(WAIT_MIN_S, min(raw, WAIT_MAX_S))
+            start = time.monotonic()
+            data = _staging_latest_payload(name, tail)
+            if "state" not in data:
+                data.update(
+                    {
+                        "action": "wait",
+                        "timed_out": False,
+                        "waited_s": 0,
+                        "hint": "No push pipeline yet. Push to main first, then wait.",
+                    }
+                )
+                return data
+            while (
+                data.get("state") not in staging_service.TERMINAL_STATES
+                and time.monotonic() < start + budget
+            ):
+                time.sleep(1.0)
+                data = _staging_latest_payload(name, tail)
+            data["action"] = "wait"
+            data["waited_s"] = int(time.monotonic() - start)
+            if data.get("state") not in staging_service.TERMINAL_STATES:
+                data["timed_out"] = True
+                data["hint"] = "Still running; call staging(name, action='wait') again."
+            else:
+                data["timed_out"] = False
             return data
         if action == "logs":
             data = staging_service.read_log(name, kind, tail)
             data.update({"ok": True, "name": name, "kind": kind})
             return data
-        return _fail(f"action must be one of token, latest, logs; got {action!r}")
+        return _fail(f"action must be one of token, latest, wait, logs; got {action!r}")
     except CapError as exc:
         return _fail(str(exc))
 

@@ -9,7 +9,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 import types
 from pathlib import Path
 
@@ -83,16 +82,14 @@ def _commit_to_main(name: str, mutate) -> str:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _wait(name: str, timeout: float = 120) -> dict:
-    from capforge import staging
+def _wait(name: str, timeout: int = 300) -> dict:
+    """Block on the push pipeline through the model-facing wait action (re-call on timeout)."""
+    from capforge import server
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        state = staging.latest(name)
-        if state.get("state") in {"promoted", "unchanged", "failed", "interrupted"}:
-            return state
-        time.sleep(0.5)
-    return staging.latest(name)
+    state = server.staging(name, action="wait", timeout_s=timeout)
+    if state.get("timed_out"):
+        state = server.staging(name, action="wait", timeout_s=timeout)
+    return state
 
 
 def test_scaffold_creates_uv_project_and_repo(env):
@@ -263,7 +260,7 @@ def test_pipeline_push_promotes_on_green(env):
     assert state["state"] == "promoted", state
     assert state["tag"]
     assert state["sha"] == sha
-    assert state["git_source"]["sha"] == sha
+    assert state["git_source"]["ref"] == "refs/heads/main"
     assert s.run_capability("hello", {"text": "abc"})["result"] == {"text": "abc", "length": 3}
     logs = s.staging("hello", action="logs")
     assert logs["ok"] and logs["text"]

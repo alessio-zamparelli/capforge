@@ -41,6 +41,7 @@ import httpx
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import (
     HTMLResponse,
@@ -79,8 +80,23 @@ HOP_BY_HOP = {
 }
 # Headers that belong to the console/API and must never reach capability code.
 PROXY_DROP_REQUEST = HOP_BY_HOP | {"cookie", "authorization", "x-csrf"}
-# Cookies and cache controls set by a capability must not escape the proxy origin.
-PROXY_DROP_RESPONSE = HOP_BY_HOP | {"content-length", "set-cookie", "clear-site-data"}
+# Cookies and cache controls set by a capability must not escape the proxy origin;
+# date/server are endpoint-owned — the outer listener prepends its own copies, so
+# forwarding the child's would duplicate them on the wire.
+PROXY_DROP_RESPONSE = HOP_BY_HOP | {
+    "content-length",
+    "date",
+    "server",
+    "set-cookie",
+    "clear-site-data",
+}
+
+# Cache policy for proxied capabilities: cap-set cache/validation headers (etag
+# included) pass through untouched; only fully-silent caps get a default, by
+# content-type, and the proxy's tag ETag is issued only when the cap set none.
+HTML_TYPES = ("text/html", "application/xhtml+xml")
+SURROGATE_CACHE = "public, max-age=0, must-revalidate"
+CACHE_HEADER_KEYS = {"cache-control", "expires", "pragma", "etag", "last-modified"}
 
 SESSION_COOKIE = "capforge_session"
 CSRF_HEADER = "x-csrf"
@@ -2126,6 +2142,33 @@ async def git_service(request: Request) -> Response:
 
 # --------------------------------------------------------------------------- proxy
 
+_STATIC_MEDIA = {
+    "text/css",
+    "text/javascript",
+    "application/javascript",
+    "application/x-javascript",
+    "application/wasm",
+    "application/vnd.ms-fontobject",
+}
+
+
+def _user_scoped(instance: _Instance, path: str) -> bool:
+    """True when the upstream can see an identity: non-public path of an authed cap."""
+    return instance.auth is not None and not _public_path(instance.auth, path)
+
+
+def _etag_match(if_none_match: str | None, target: str) -> bool:
+    """True if If-None-Match carries our proxy-issued etag (strong or weak)."""
+    if not if_none_match or if_none_match == "*":
+        return False
+    return any(part.strip() in {target, f"W/{target}"} for part in if_none_match.split(","))
+
+
+def _static_media(content_type: str) -> bool:
+    """Conventionally-static content the browser caches between navigations."""
+    mime = content_type.split(";", 1)[0].strip().lower()
+    return mime.startswith(("image/", "font/", "application/font-")) or mime in _STATIC_MEDIA
+
 
 async def proxy_redirect(request: Request) -> Response:
     name = request.path_params["name"]
@@ -2156,6 +2199,18 @@ async def proxy(request: Request) -> Response:
         return denied
     if _declared_too_large(request, MAX_PROXY_BODY):
         return JSONResponse({"error": "request body too large"}, status_code=413)
+    surrogate = f'"{name}-{instance.tag}"'
+    # Revalidation of a proxy-issued etag: same running tag means the immutable
+    # snapshot is unchanged, so answer 304 without touching the child.
+    if (
+        request.method in ("GET", "HEAD")
+        and not _user_scoped(instance, path)
+        and _etag_match(request.headers.get("if-none-match"), surrogate)
+    ):
+        return Response(
+            status_code=304,
+            headers={"etag": surrogate, "cache-control": SURROGATE_CACHE},
+        )
     headers = {
         key: value
         for key, value in request.headers.items()
@@ -2201,6 +2256,19 @@ async def proxy(request: Request) -> Response:
         if key not in PROXY_DROP_RESPONSE
     }
     response_headers["x-content-type-options"] = "nosniff"
+    # Silent caps get a safe default by content-type; any cap-set cache or
+    # validation header (etag included) keeps the response untouched.
+    if not any(k.lower() in CACHE_HEADER_KEYS for k in response_headers):
+        mime = (upstream_response.headers.get("content-type") or "").lower()
+        if request.method in ("GET", "HEAD") and upstream_response.status_code == 200:
+            if any(t in mime for t in HTML_TYPES):
+                # Documents always re-fetch, so a new tag shows on next navigation.
+                response_headers["Cache-Control"] = "no-cache"
+            elif _static_media(mime) and not _user_scoped(instance, path):
+                # Tag-keyed surrogate: cheap revalidation within a tag, automatic
+                # invalidation when the running instance moves to another tag.
+                response_headers["ETag"] = surrogate
+                response_headers["Cache-Control"] = SURROGATE_CACHE
     return StreamingResponse(
         upstream_response.aiter_raw(),
         status_code=upstream_response.status_code,
@@ -2224,6 +2292,39 @@ async def json_index(request: Request) -> Response:
 
 async def ui_redirect(request: Request) -> Response:
     return RedirectResponse("/ui/", status_code=308)
+
+
+_UI_HASH_RE = re.compile(r"-\w{8,}\.[A-Za-z0-9]+$")
+
+
+class _UICacheHeaders:
+    """Cache policy for the console build: documents always revalidate, so a
+    redeployed dist takes effect on next load; content-hashed bundler assets
+    are immutable and only change together with the revalidated index.html."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not (path == "/ui" or path.startswith("/ui/")):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                name = path.rsplit("/", 1)[-1]
+                value = (
+                    b"public, max-age=31536000, immutable"
+                    if _UI_HASH_RE.search(name)
+                    else b"no-cache"
+                )
+                message["headers"] = [
+                    (k, v) for k, v in message["headers"] if k.lower() != b"cache-control"
+                ] + [(b"cache-control", value)]
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 def asgi_app() -> Starlette:
@@ -2283,7 +2384,10 @@ def asgi_app() -> Starlette:
     else:
         routes.append(Route("/", json_index, methods=["GET"]))
 
-    app = Starlette(routes=routes)
+    app = Starlette(
+        routes=routes,
+        middleware=[Middleware(_UICacheHeaders)] if dist is not None else [],
+    )
     app.state.proxy_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=5.0, read=120.0, write=120.0, pool=120.0)
     )

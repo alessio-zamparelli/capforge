@@ -78,16 +78,17 @@ flowchart TD
     N -- "yes" --> P["swap draft<br/>snapshot immutable tag"]
     P --> Q["promote<br/>set active tag, record state, prune old tags"]
     Q --> R["run_capability: execute active tag<br/>serve_capability: start/restart web cap"]
-    M --> S["Model polls staging(action='latest')<br/>and reads staging(action='logs')"]
+    M --> S["Model waits staging(action='wait')<br/>and reads staging(action='logs')"]
     O --> S
     X --> S
     S -->|"fix and push again"| E
     R --> T["Operator console: pipeline, logs, tags,<br/>rollback, delete, env values"]
 ```
 
-The HTTP push response is git's own report; promotion happens in a background pipeline. Poll
-`staging(name, action="latest")` for the terminal state (`promoted`, `unchanged`, `failed`,
-`interrupted`) and use `staging(name, action="logs")` for diagnostics. A failed push never moves the
+The HTTP push response is git's own report; promotion happens in a background pipeline. Call
+`staging(name, action="wait")` to block until the terminal state (`promoted`, `unchanged`,
+`failed`, `interrupted`) — re-call it if `timed_out` is true — and use
+`staging(name, action="logs")` for diagnostics. A failed push never moves the
 active tag.
 
 ## Shape
@@ -229,7 +230,7 @@ With `--user`/rootless Docker, pre-chown the mounts. The image healthcheck probe
 | `scaffold_capability` | create the uv base project and bare repo; refuse an existing name |
 | `run_capability` | execute the active tag (or scaffold draft before first promotion) |
 | `serve_capability` | `start/stop/restart/status/logs` a web capability's active tag |
-| `staging` | `token` (Basic clone/push), `latest` (pipeline + log tail), `logs` |
+| `staging` | `token` (Basic clone/push), `latest` (pipeline + log tail), `wait` (block until terminal), `logs` |
 | `delete_capability` | request deletion (stop + revoke tokens; `confirm` must equal the name); an operator purges |
 | `rollback_capability` | move the active pointer; no draft or repo change |
 | `list_tags` | tags, active marker, optional draft diff |
@@ -354,7 +355,9 @@ and an ASGI `APP`. After a green push, `serve_capability(name, action="start")` 
 tag at `/cap/<name>/`. `restart` picks up a newly promoted tag; promotion alone does not restart it.
 A hybrid (`KIND = ["cli", "web"]`) also keeps `run_capability` on `CLI_ENTRYPOINT`.
 Boot failures return the child log tail. The child is sandboxed by Landlock and writes only to
-its data directories and approved shared folders.
+its data directories and approved shared folders. The proxy passes a cap's cache headers through
+as-is; caps that set none get `Cache-Control: no-cache` on HTML and a tag-keyed `ETag` on static
+assets, so browsers invalidate automatically when the instance moves to a new tag.
 
 ## Models (LLM)
 

@@ -13,7 +13,7 @@ have a shared filesystem mount. Work in a clone.
     git clone <git_url>                # your workspace
     edit, uv add, uv lock, commit
     git push origin HEAD:main
-    staging(name, action="latest")     # received -> ... -> promoted | failed
+    staging(name, action="wait")       # block until promoted | failed (timeout_s optional)
     staging(name, action="logs")       # bounded pipeline/test log
 
 The pipeline tests the pushed tree in a state-owned uv environment. Only a green push is swapped
@@ -251,7 +251,8 @@ directory; you work in a clone, commit, and push. There is no shared terminal mo
    the token as the password. `git --no-pager` or `GIT_PAGER=cat` avoids the pager.
 6. Edit the uv project; add dependencies with `uv add`, then `uv lock`; commit.
 7. `git push origin HEAD:main`.
-8. Poll `staging(name, action="latest")`; read `staging(name, action="logs")` on failure.
+8. `staging(name, action="wait")` blocks until the pipeline is terminal (re-call on timeout);
+   read `log_tail` in its result, or `staging(name, action="logs")` for more, on failure.
 9. On `promoted`, call `run_capability(name, args)` or `serve_capability(name, action="start")`.
 
 Promotion is automatic on a green pipeline. `install_packages`, `test_capability` and

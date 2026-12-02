@@ -236,7 +236,7 @@ static assets needed by the signed-out page. Everything else should require auth
 scaffold_capability(name, description)        # or edit an existing clone
 staging(name, action="token")
 git clone ... && edit deploy.py && git push origin HEAD:main
-staging(name, action="latest")                # wait for promoted
+staging(name, action="wait")                 # block until promoted
 serve_capability(name, action="start")
 ```
 

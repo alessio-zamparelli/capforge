@@ -529,6 +529,165 @@ def test_proxy_passes_through_methods_and_headers(env):
     server.serve_capability("echocap", action="stop")
 
 
+def test_proxy_cache_headers(env):
+    root, server, web, _core = env
+    extra = (
+        "from fastapi import Response\n"
+        "_HITS = [0]\n\n\n"
+        '@app.get("/page")\n'
+        "def page() -> Response:\n"
+        '    return Response("<html>silent</html>", media_type="text/html")\n\n\n'
+        '@app.get("/paged")\n'
+        "def paged() -> Response:\n"
+        '    response = Response("<html>owned</html>", media_type="text/html")\n'
+        '    response.headers["cache-control"] = "max-age=31536000"\n'
+        '    response.headers["etag"] = "\\"cap-page-1\\""\n'
+        "    return response\n\n\n"
+        '@app.get("/style")\n'
+        "def style() -> Response:\n"
+        "    _HITS[0] += 1\n"
+        '    return Response("body{}", media_type="text/css")\n\n\n'
+        '@app.post("/style")\n'
+        "def style_post() -> Response:\n"
+        '    return Response("body{}", media_type="text/css")\n\n\n'
+        '@app.get("/data.json")\n'
+        "def data() -> Response:\n"
+        '    return Response("{}", media_type="application/json")\n\n\n'
+        '@app.get("/wstyle")\n'
+        "def wstyle() -> Response:\n"
+        '    response = Response("body{}", media_type="text/css")\n'
+        '    response.headers["etag"] = "\\"abc\\""\n'
+        "    return response\n\n\n"
+        '@app.get("/ageonly")\n'
+        "def ageonly() -> Response:\n"
+        '    response = Response("body{}", media_type="text/css")\n'
+        '    response.headers["cache-control"] = "public, max-age=300"\n'
+        "    return response\n\n\n"
+        '@app.get("/hits")\n'
+        "def hits() -> dict:\n"
+        '    return {"hits": _HITS[0]}\n'
+    )
+    _make_web_cap(env, "cachecap", extra=extra)
+    started = server.serve_capability("cachecap", action="start")
+    assert started["status"] == "running"
+    import anyio
+    import httpx
+
+    async def run() -> None:
+        app = web.asgi_app()
+        transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 41000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://x") as client:
+            # Silent HTML: the proxy adds no-cache, and no etag.
+            page = await client.get("/cap/cachecap/page")
+            assert page.status_code == 200
+            assert page.headers["cache-control"] == "no-cache"
+            assert "etag" not in page.headers
+            assert "last-modified" not in page.headers
+            # Cap-owned HTML headers pass through byte-identical (cap authority).
+            paged = await client.get("/cap/cachecap/paged")
+            assert paged.status_code == 200
+            assert paged.headers["cache-control"] == "max-age=31536000"
+            assert paged.headers["etag"] == '"cap-page-1"'
+            # Silent css: tag-keyed surrogate etag + must-revalidate.
+            style = await client.get("/cap/cachecap/style")
+            assert style.status_code == 200
+            assert style.headers["etag"] == '"cachecap-v1"'
+            assert style.headers["cache-control"] == "public, max-age=0, must-revalidate"
+            # Revalidation short-circuits without touching the child.
+            hits_before = (await client.get("/cap/cachecap/hits")).json()["hits"]
+            reval = await client.get(
+                "/cap/cachecap/style", headers={"if-none-match": '"cachecap-v1"'}
+            )
+            assert reval.status_code == 304
+            assert reval.text == ""
+            assert reval.headers["etag"] == '"cachecap-v1"'
+            hits_after = (await client.get("/cap/cachecap/hits")).json()["hits"]
+            assert hits_after == hits_before
+            # A stale etag is forwarded, not short-circuited.
+            stale = await client.get(
+                "/cap/cachecap/style", headers={"if-none-match": '"cachecap-v0"'}
+            )
+            assert stale.status_code == 200
+            assert stale.headers["etag"] == '"cachecap-v1"'
+            # Silent JSON: behavior unchanged, no cache headers added.
+            data = await client.get("/cap/cachecap/data.json")
+            assert data.status_code == 200
+            assert "cache-control" not in data.headers
+            assert "etag" not in data.headers
+            # A cap etag passes through; no proxy etag is added alongside.
+            wstyle = await client.get("/cap/cachecap/wstyle")
+            assert wstyle.status_code == 200
+            assert wstyle.headers["etag"] == '"abc"'
+            assert "cache-control" not in wstyle.headers
+            # A cap cache policy without an etag gets no etag from the proxy.
+            ageonly = await client.get("/cap/cachecap/ageonly")
+            assert ageonly.status_code == 200
+            assert ageonly.headers["cache-control"] == "public, max-age=300"
+            assert "etag" not in ageonly.headers
+            # POST responses get no surrogate headers (GET/HEAD only).
+            posted = await client.post("/cap/cachecap/style")
+            assert posted.status_code == 200
+            assert "etag" not in posted.headers
+            assert "cache-control" not in posted.headers
+
+    anyio.run(run)
+    server.serve_capability("cachecap", action="stop")
+
+
+def test_proxy_cache_invalidates_on_version_change(env):
+    root, server, web, _core = env
+    extra = (
+        "from fastapi import Response\n\n\n"
+        '@app.get("/style")\n'
+        "def style() -> Response:\n"
+        '    return Response("body{}", media_type="text/css")\n'
+    )
+    _make_web_cap(env, "vercap", extra=extra)
+    started = server.serve_capability("vercap", action="start")
+    assert started["status"] == "running"
+    import anyio
+    import httpx
+
+    def http_get(path: str, headers: dict | None = None) -> httpx.Response:
+        # A fresh app per loop: asgi_app() owns an httpx.AsyncClient bound to it.
+        async def run() -> httpx.Response:
+            transport = httpx.ASGITransport(app=web.asgi_app(), client=("127.0.0.1", 41000))
+            async with httpx.AsyncClient(transport=transport, base_url="http://x") as client:
+                return await client.get(path, headers=headers or {})
+
+        return anyio.run(run)
+
+    first = http_get("/cap/vercap/style")
+    assert first.status_code == 200
+    assert first.headers["etag"] == '"vercap-v1"'
+    reval = http_get("/cap/vercap/style", {"if-none-match": '"vercap-v1"'})
+    assert reval.status_code == 304
+
+    # Promote v2 and restart: the running tag changes, so the old etag is stale.
+    app_py = _core.cap_path("vercap") / "app.py"
+    app_py.write_text(
+        _web_cap_source(
+            "vercap",
+            "from fastapi import Response\n\n\n"
+            '@app.get("/style")\n'
+            "def style() -> Response:\n"
+            '    return Response("body-v2{}", media_type="text/css")\n',
+        ),
+        encoding="utf-8",
+    )
+    assert server.test_capability("vercap")["ok"]
+    assert server.promote_capability("vercap", tag="v2")["ok"]
+    restarted = server.serve_capability("vercap", action="restart")
+    assert restarted["ok"] and restarted["version"] == "v2"
+
+    stale = http_get("/cap/vercap/style", {"if-none-match": '"vercap-v1"'})
+    assert stale.status_code == 200
+    assert stale.headers["etag"] == '"vercap-v2"'
+    assert "body-v2" in stale.text
+
+    server.serve_capability("vercap", action="stop")
+
+
 def test_env_change_restarts_running_web_cap(env, monkeypatch):
     root, server, web, core = env
     made = server.scaffold_capability("envweb", "Reads an operator env value.", kind="web")

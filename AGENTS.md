@@ -129,7 +129,8 @@ Execution rules (`core.execute`):
 - `SHARES` declarations are requests; `resolve_shares` fails closed without a grant or with a
   grant that differs from the request, and tests/probes get empty temporary share dirs.
 
-Promotion is pipeline-only. `staging_latest`/`staging_logs` expose state and diagnostics.
+Promotion is pipeline-only. `staging`'s `token`/`latest`/`wait`/`logs` actions expose
+credentials, state and diagnostics; `wait` blocks until the pipeline is terminal.
 `capforge promote`/`test` are operator recovery/legacy commands, not model-facing tools.
 
 ## State and versioning
@@ -148,6 +149,13 @@ Promotion is pipeline-only. `staging_latest`/`staging_logs` expose state and dia
 - OIDC sessions are signed cookies scoped to `/cap/<name>/`; the proxy forwards
   `X-Capforge-User*` and strips client-supplied `x-capforge-*` headers. A missing provider fails
   `serve`/start closed; a missing LLM model/key fails `run`/`serve` closed.
+- Proxy cache policy: cap-set cache/validation headers (etag included) always pass through
+  untouched. Fully silent caps get defaults by content-type: HTML documents
+  `Cache-Control: no-cache`; static media (css/js/image/font/wasm) a tag-keyed
+  `ETag: "<name>-<tag>"` + `public, max-age=0, must-revalidate`; everything else untouched.
+  Revalidation of the proxy's own etag 304s without touching the child, and is skipped on
+  user-scoped paths (non-public paths of authed caps), where content can vary per identity.
+  A cap that wants cross-tag invalidation for its own etags must make them track tag changes.
 - Operator env values are `<state>/secrets/<name>.json` (mode `0600`, atomic, per capability and
   shared across tags). They are never in state JSON, tags, hashes or MCP output; only the console
   can write them, and a web instance restarts after a change.
@@ -229,7 +237,7 @@ cross-capability `ro`/`rw` grants and Landlock denial.
 process-group kills and console routes. Do not mock subprocesses or uv; every test owns a temp
 caps/state. `-n auto` is safe because each test has its own dirs and the sweep is per-process.
 
-Coverage floor is 71% (measured full suite 72.38%); ratchet it upward, never add blanket
+Coverage floor is 71% (measured full suite 74.91%); ratchet it upward, never add blanket
 `# pragma: no cover`.
 
 ## Definition of done

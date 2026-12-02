@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import httpx
@@ -157,6 +156,15 @@ def main() -> int:
         text = next(c["text"] for c in resp["result"]["content"] if c["type"] == "text")
         return json.loads(text)
 
+    def wait_promoted(name: str) -> None:
+        state = {}
+        for _ in range(3):
+            state = call("staging", {"name": name, "action": "wait", "timeout_s": 120})
+            print("pipeline ->", name, state.get("state"), state.get("tag"))
+            if state.get("state") in {"promoted", "unchanged", "failed", "interrupted"}:
+                break
+        assert state.get("state") == "promoted", state
+
     contract = call("get_contract", {})
     print("caps_dir", contract["caps_dir"], "keep", contract["keep_tags"])
     try:
@@ -182,14 +190,7 @@ def main() -> int:
             edit,
         )
 
-        state = {}
-        for _ in range(180):
-            state = call("staging", {"name": CAP_NAME, "action": "latest"})
-            print("pipeline ->", state.get("state"), state.get("tag"))
-            if state.get("state") in {"promoted", "unchanged", "failed", "interrupted"}:
-                break
-            time.sleep(1)
-        assert state.get("state") == "promoted", state
+        wait_promoted(CAP_NAME)
         logs = call("staging", {"name": CAP_NAME, "action": "logs"})
         print("logs ->", len(logs["text"]), "bytes")
 
@@ -219,14 +220,7 @@ def main() -> int:
                 (work / "AGENTS.md").read_text() + "\n", encoding="utf-8"
             ),
         )
-        web_state = {}
-        for _ in range(180):
-            web_state = call("staging", {"name": WEB_NAME, "action": "latest"})
-            print("web pipeline ->", web_state.get("state"), web_state.get("tag"))
-            if web_state.get("state") in {"promoted", "unchanged", "failed", "interrupted"}:
-                break
-            time.sleep(1)
-        assert web_state.get("state") == "promoted", web_state
+        wait_promoted(WEB_NAME)
 
         started = call("serve_capability", {"name": WEB_NAME, "action": "start"})
         print("serve start ->", started["ok"], started.get("status"), started.get("url"))
@@ -264,14 +258,7 @@ def main() -> int:
                 (work / "AGENTS.md").read_text() + "\n", encoding="utf-8"
             ),
         )
-        both_state = {}
-        for _ in range(180):
-            both_state = call("staging", {"name": BOTH_NAME, "action": "latest"})
-            print("both pipeline ->", both_state.get("state"), both_state.get("tag"))
-            if both_state.get("state") in {"promoted", "unchanged", "failed", "interrupted"}:
-                break
-            time.sleep(1)
-        assert both_state.get("state") == "promoted", both_state
+        wait_promoted(BOTH_NAME)
 
         both_run = call("run_capability", {"name": BOTH_NAME, "args": {"text": "ab"}})
         print("both run ->", both_run["ok"], both_run["version"], both_run["result"])

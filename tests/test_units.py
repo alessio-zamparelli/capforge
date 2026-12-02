@@ -947,6 +947,106 @@ def test_reconcile_leaves_a_live_pipeline_alone(tmp_path, monkeypatch):
     assert staging.reconcile("demo")["state"] == "interrupted"
 
 
+def test_staging_wait_returns_immediately_when_terminal(tmp_path, monkeypatch):
+    from capforge import server, staging
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "caps").mkdir()
+    staging.write_state(
+        "demo",
+        {"name": "demo", "state": "promoted", "staging_id": "done", "tag": "2026.01.01-001"},
+    )
+    result = server.staging("demo", action="wait")
+    assert result["ok"] is True
+    assert result["state"] == "promoted"
+    assert result["tag"] == "2026.01.01-001"
+    assert result["timed_out"] is False
+    assert result["waited_s"] == 0
+    assert "hint" not in result
+
+
+def test_staging_wait_without_state_hints_push_first(tmp_path, monkeypatch):
+    from capforge import server
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "caps").mkdir()
+    result = server.staging("demo", action="wait", timeout_s=1)
+    assert result["ok"] is True
+    assert "state" not in result
+    assert result["timed_out"] is False
+    assert result["waited_s"] == 0
+    assert "Push to main first" in result["hint"]
+
+
+def test_staging_wait_times_out_while_worker_runs(tmp_path, monkeypatch):
+    from capforge import server, staging
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "caps").mkdir()
+    # A live in-process worker keeps the state non-terminal (no reconcile recovery).
+    with staging._active_lock:
+        staging._ACTIVE["demo"] = "fake"
+    try:
+        staging.write_state("demo", {"name": "demo", "state": "received", "staging_id": "fake"})
+        result = server.staging("demo", action="wait", timeout_s=1)
+    finally:
+        with staging._active_lock:
+            staging._ACTIVE.pop("demo", None)
+    assert result["ok"] is True
+    assert result["state"] == "received"
+    assert result["timed_out"] is True
+    assert result["waited_s"] >= 1
+    assert "again" in result["hint"]
+
+
+def test_staging_wait_returns_when_pipeline_finishes(tmp_path, monkeypatch):
+    from capforge import server, staging
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "caps").mkdir()
+    staging.write_state("demo", {"name": "demo", "state": "received", "staging_id": "fake"})
+    with staging._active_lock:
+        staging._ACTIVE["demo"] = "fake"
+
+    def flip() -> None:
+        time.sleep(0.7)
+        staging.write_state(
+            "demo", {"name": "demo", "state": "promoted", "staging_id": "fake", "tag": "t1"}
+        )
+
+    thread = threading.Thread(target=flip)
+    thread.start()
+    try:
+        result = server.staging("demo", action="wait", timeout_s=15)
+    finally:
+        thread.join()
+        with staging._active_lock:
+            staging._ACTIVE.pop("demo", None)
+    assert result["ok"] is True
+    assert result["state"] == "promoted"
+    assert result["tag"] == "t1"
+    assert result["timed_out"] is False
+    assert 0 <= result["waited_s"] < 15
+
+
+def test_staging_wait_reports_stale_pipeline_as_interrupted(tmp_path, monkeypatch):
+    from capforge import server, staging
+
+    monkeypatch.setenv("CAPFORGE_CAPS_DIR", str(tmp_path / "caps"))
+    monkeypatch.setenv("CAPFORGE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "caps").mkdir()
+    staging.write_state("demo", {"name": "demo", "state": "received", "staging_id": "old"})
+    result = server.staging("demo", action="wait", timeout_s=1)
+    assert result["ok"] is True
+    assert result["state"] == "interrupted"
+    assert result["timed_out"] is False
+    assert result["waited_s"] == 0
+
+
 def test_sweep_stale_removes_only_old_staging_trees(tmp_path, monkeypatch):
     import os
 
@@ -1434,6 +1534,90 @@ def test_ui_bundle_is_served_under_ui(tmp_path, monkeypatch):
             assert match is not None
             asset = await client.get(match.group(1))
             assert asset.status_code == 200
+
+    anyio.run(run)
+
+
+def test_proxy_cache_helpers():
+    from types import SimpleNamespace
+
+    from capforge import core, web
+
+    # _etag_match: our etag in strong or weak form, comma lists, not foreign.
+    assert web._etag_match('"cap-v1"', '"cap-v1"')
+    assert web._etag_match('W/"cap-v1"', '"cap-v1"')
+    assert web._etag_match('"other",  "cap-v1"', '"cap-v1"')
+    assert not web._etag_match('"cap-v2"', '"cap-v1"')
+    assert not web._etag_match('"cap-v1-extra"', '"cap-v1"')
+    assert not web._etag_match("*", '"cap-v1"')
+    assert not web._etag_match(None, '"cap-v1"')
+    assert not web._etag_match("", '"cap-v1"')
+
+    # _static_media: conventionally-static content in, everything else out.
+    for media in (
+        "text/css",
+        "text/css; charset=utf-8",
+        "text/javascript",
+        "application/javascript; charset=UTF-8",
+        "application/x-javascript",
+        "image/png",
+        "image/svg+xml",
+        "font/woff2",
+        "application/font-sfnt",
+        "application/vnd.ms-fontobject",
+        "application/wasm",
+    ):
+        assert web._static_media(media), media
+    for media in (
+        "text/html; charset=utf-8",
+        "application/json",
+        "text/plain",
+        "application/octet-stream",
+        "application/xml",
+        "",
+    ):
+        assert not web._static_media(media), media
+
+    # _user_scoped: identity reaches the cap only on non-public paths of an
+    # authed capability.
+    authed = SimpleNamespace(auth=core.AuthSpec(provider="p", public_paths=("/pub",)))
+    open_cap = SimpleNamespace(auth=None)
+    assert web._user_scoped(authed, "app/page") is True
+    assert web._user_scoped(authed, "pub/page") is False
+    assert web._user_scoped(authed, "pub") is False
+    assert web._user_scoped(open_cap, "app/page") is False
+
+
+def test_ui_cache_headers(tmp_path, monkeypatch):
+    import anyio
+
+    import capforge.web as web
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>console</html>", encoding="utf-8")
+    (dist / "assets" / "index-AbCd1234.js").write_text("export {}", encoding="utf-8")
+    (dist / "favicon.ico").write_bytes(b"\x00")
+    monkeypatch.setenv("CAPFORGE_WEB_UI", "1")
+    monkeypatch.setenv("CAPFORGE_UI_DIR", str(dist))
+
+    async def run() -> None:
+        async with _console_client(web.asgi_app()) as client:
+            page = await client.get("/ui/")
+            assert page.status_code == 200
+            assert page.headers["cache-control"] == "no-cache"
+            asset = await client.get("/ui/assets/index-AbCd1234.js")
+            assert asset.status_code == 200
+            assert asset.headers["cache-control"] == "public, max-age=31536000, immutable"
+            icon = await client.get("/ui/favicon.ico")
+            assert icon.status_code == 200
+            assert icon.headers["cache-control"] == "no-cache"
+            redirect = await client.get("/ui", follow_redirects=False)
+            assert redirect.status_code == 308
+            assert "cache-control" not in redirect.headers
+            health = await client.get("/healthz")
+            assert health.status_code == 200
+            assert "cache-control" not in health.headers
 
     anyio.run(run)
 

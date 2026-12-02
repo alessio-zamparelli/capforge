@@ -102,7 +102,8 @@ logic stays in the modules.
    grants clone and push for that capability; TTL `CAPFORGE_GIT_TOKEN_TTL` (600 s).
 3. The model clones `CAPFORGE_PUBLIC_URL/git/<name>.git` with Basic auth, edits, runs
    `uv add`/`uv lock`, commits, and pushes `HEAD:main`.
-4. `staging(action="latest")` polls the pipeline; `staging(action="logs")` returns the bounded
+4. `staging(action="wait")` blocks until the pipeline is terminal (re-call on timeout);
+   `staging(action="latest")` returns the current state and `staging(action="logs")` the bounded
    pipeline/scaffold log.
 
 The git routes authenticate before reading the body. `receive-pack` takes a per-name push lock,
@@ -185,6 +186,15 @@ Web children are booted with uvicorn `--root-path /cap/<name>` and `CAPFORGE_ROO
 strips the prefix before forwarding, so app routes stay unprefixed. This replaces the deprecated
 `FastAPI(root_path=...)` parameter: FastAPI derives `/docs` and `/openapi.json` URLs from the ASGI
 scope instead.
+
+Cache policy: cap-set cache/validation headers (etag included) pass through the proxy untouched.
+Only fully-silent caps get defaults by content-type — `Cache-Control: no-cache` for HTML documents,
+and for static media (css/js/image/font/wasm) an `ETag: "<name>-<tag>"` +
+`public, max-age=0, must-revalidate`, so browsers revalidate cheaply within a tag and invalidate
+automatically when the instance moves to a new one; revalidation of the proxy-issued etag 304s
+without touching the child, and is skipped on non-public paths of authed caps, where content can
+vary per identity. The console `/ui` applies the same idea to its own build: documents are
+`no-cache`, content-hashed assets `immutable`.
 
 ## 7b. Model gateway
 
