@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import * as api from "@/api";
 import { isAuthError } from "@/api";
 import type { ShareFolder, ShareRequest } from "@/api";
+import { formatBytes, formatRelative } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,7 +54,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { ShareAccessBadge } from "@/components/StatusBadge";
+import { ShareAccessBadge, StatusBadge } from "@/components/StatusBadge";
 
 const POLL_MS = 5000;
 
@@ -203,9 +204,9 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
       <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
         <Badge variant="outline">{folders?.length ?? 0} folders</Badge>
         <Badge variant="outline">{grantCount} grants</Badge>
-        <Badge variant={pendingCount > 0 ? "destructive" : "outline"}>
+        <StatusBadge tone={pendingCount > 0 ? "warn" : "muted"}>
           {pendingCount} pending
-        </Badge>
+        </StatusBadge>
       </div>
 
       {error && (
@@ -281,7 +282,7 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
                         </div>
                       </TableCell>
                       <TableCell>
-                        {formatSize(folder.size_bytes)}
+                        {formatBytes(folder.size_bytes)}
                         {folder.size_truncated && <span className="text-muted-foreground">+</span>}
                       </TableCell>
                       <TableCell>
@@ -299,9 +300,9 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={pending > 0 ? "destructive" : "outline"}>
+                        <StatusBadge tone={pending > 0 ? "warn" : "muted"}>
                           {pending}
-                        </Badge>
+                        </StatusBadge>
                       </TableCell>
                       <TableCell className="text-right">
                         <Tooltip>
@@ -310,7 +311,7 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
                               <Button
                                 variant="destructive"
                                 size="sm"
-                                disabled={folder.grants.length > 0 || busy !== null}
+                                disabled={folder.grants.length > 0 || busy === `${folder.name}:delete`}
                                 onClick={() => setDeleteTarget(folder)}
                               >
                                 <Trash2 data-icon="inline-start" />
@@ -354,12 +355,12 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
                                         <TableCell>
                                           <ShareAccessBadge access={grant.access} />
                                         </TableCell>
-                                        <TableCell>{formatTime(grant.approved_at)}</TableCell>
+                                        <TableCell>{formatRelative(grant.approved_at)}</TableCell>
                                         <TableCell className="text-right">
                                           <Button
                                             variant="outline"
                                             size="sm"
-                                            disabled={busy !== null}
+                                            disabled={busy === `${folder.name}:${grant.cap}:revoke`}
                                             onClick={() => void revoke(folder.name, grant.cap)}
                                           >
                                             {busy === `${folder.name}:${grant.cap}:revoke` && (
@@ -403,21 +404,21 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
                                           <ShareAccessBadge access={request.access} />
                                         </TableCell>
                                         <TableCell>
-                                          <Badge
-                                            variant={
+                                          <StatusBadge
+                                            tone={
                                               request.state === "pending"
-                                                ? "destructive"
-                                                : "secondary"
+                                                ? "warn"
+                                                : "ok"
                                             }
                                           >
                                             {request.state}
-                                          </Badge>
+                                          </StatusBadge>
                                         </TableCell>
                                         <TableCell className="text-right">
                                           {request.state === "pending" && request.requested ? (
                                             <Button
                                               size="sm"
-                                              disabled={busy !== null}
+                                              disabled={busy === `${folder.name}:${request.cap}:approve`}
                                               onClick={() => void approve(folder.name, request)}
                                             >
                                               {busy ===
@@ -430,7 +431,7 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
                                             <Button
                                               variant="outline"
                                               size="sm"
-                                              disabled={busy !== null}
+                                              disabled={busy === `${folder.name}:${request.cap}:revoke`}
                                               onClick={() =>
                                                 void revoke(folder.name, request.cap)
                                               }
@@ -534,21 +535,4 @@ export function SharesPage({ onAuthLost }: { onAuthLost: () => void }) {
       />
     </div>
   );
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KiB", "MiB", "GiB", "TiB"];
-  let value = bytes / 1024;
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index += 1;
-  }
-  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[index]}`;
-}
-
-function formatTime(value: number): string {
-  if (!value) return "—";
-  return new Date(value * 1000).toLocaleString();
 }

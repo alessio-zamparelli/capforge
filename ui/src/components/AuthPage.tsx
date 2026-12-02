@@ -340,7 +340,7 @@ export function AuthPage({ onAuthLost }: { onAuthLost: () => void }) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={busy === `secret:${provider.id}`}
                         onClick={() => setSecretTarget(provider)}
                       >
                         <KeyRound data-icon="inline-start" />
@@ -349,7 +349,7 @@ export function AuthPage({ onAuthLost }: { onAuthLost: () => void }) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={busy === `test:${provider.id}`}
                         onClick={() => void testProvider(provider)}
                       >
                         {busy === `test:${provider.id}` ? (
@@ -362,7 +362,7 @@ export function AuthPage({ onAuthLost }: { onAuthLost: () => void }) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={busy === "provider"}
                         onClick={() => {
                           setEditing(draftFrom(provider));
                           setCreating(false);
@@ -374,7 +374,7 @@ export function AuthPage({ onAuthLost }: { onAuthLost: () => void }) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busy !== null}
+                        disabled={busy === `delete:${provider.id}`}
                         onClick={() => setDeleteTarget(provider)}
                       >
                         <Trash2 data-icon="inline-start" />

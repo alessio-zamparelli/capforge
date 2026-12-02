@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ArrowUpCircle,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -39,12 +40,16 @@ import { StatusBadge } from "@/components/StatusBadge";
 export function CapabilityList({
   caps,
   busy,
+  openCap,
+  onOpenChange,
   onAct,
   onChanged,
   onAuthLost,
 }: {
   caps: CapInfo[];
   busy: string | null;
+  openCap: string | null;
+  onOpenChange: (name: string, open: boolean) => void;
   onAct: (name: string, action: "start" | "stop" | "restart") => Promise<void>;
   onChanged: () => Promise<void>;
   onAuthLost: () => void;
@@ -56,6 +61,8 @@ export function CapabilityList({
           key={cap.name}
           cap={cap}
           busy={busy}
+          open={openCap === cap.name}
+          onOpenChange={onOpenChange}
           onAct={onAct}
           onChanged={onChanged}
           onAuthLost={onAuthLost}
@@ -68,20 +75,25 @@ export function CapabilityList({
 function CapabilityCard({
   cap,
   busy,
+  open,
+  onOpenChange,
   onAct,
   onChanged,
   onAuthLost,
 }: {
   cap: CapInfo;
   busy: string | null;
+  open: boolean;
+  onOpenChange: (name: string, open: boolean) => void;
   onAct: (name: string, action: "start" | "stop" | "restart") => Promise<void>;
   onChanged: () => Promise<void>;
   onAuthLost: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const served = cap.served;
   const pending = cap.pending_delete !== null;
   const running = served?.status === "running";
+  // One in-flight action must not freeze the other cards' controls.
+  const cardBusy = busy !== null && busy.startsWith(`${cap.name}:`);
   const envSet = cap.env.filter((item) => item.configured).length;
   const envMissing = cap.env.filter((item) => item.required && !item.configured).length;
   const shares = cap.shares ?? [];
@@ -94,7 +106,7 @@ function CapabilityCard({
           variant="ghost"
           size="icon-sm"
           aria-label={open ? "Collapse" : "Expand"}
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => onOpenChange(cap.name, !open)}
         >
           {open ? <ChevronDown /> : <ChevronRight />}
         </Button>
@@ -103,7 +115,7 @@ function CapabilityCard({
           <Button
             variant="ghost"
             className="h-auto min-w-0 max-w-full justify-start gap-2 px-0 hover:bg-transparent"
-            onClick={() => setOpen((value) => !value)}
+            onClick={() => onOpenChange(cap.name, !open)}
           >
             {cap.runs_cli && <Terminal data-icon="inline-start" />}
             {cap.serves_web && <Globe data-icon="inline-start" />}
@@ -113,22 +125,47 @@ function CapabilityCard({
           {cap.serves_web && <Badge variant="outline">Web</Badge>}
           {cap.serves_web && cap.web_route && <RouteLink route={cap.web_route} />}
           {cap.active && <Badge variant="secondary">{cap.active}</Badge>}
-          {pending && <StatusBadge warn>pending deletion</StatusBadge>}
-          {cap.draft_changed && <StatusBadge warn>draft changed</StatusBadge>}
+          {served?.version && <Badge variant="outline">on {served.version}</Badge>}
+          {pending && <StatusBadge tone="warn">pending deletion</StatusBadge>}
+          {cap.draft_error && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <StatusBadge tone="danger">draft error</StatusBadge>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs whitespace-normal">
+                {cap.draft_error}
+              </TooltipContent>
+            </Tooltip>
+          )}
+          {cap.draft_changed && <StatusBadge tone="warn">draft changed</StatusBadge>}
           {cap.env.length > 0 && (
-            <StatusBadge warn={envMissing > 0}>
+            <StatusBadge tone={envMissing > 0 ? "danger" : "ok"}>
               env {envSet}/{cap.env.length}
             </StatusBadge>
           )}
           {sharePending > 0 ? (
-            <StatusBadge warn>{sharePending} pending</StatusBadge>
+            <StatusBadge tone="warn">
+              {sharePending} pending
+            </StatusBadge>
           ) : shares.length > 0 ? (
-            <StatusBadge ok>
+            <StatusBadge tone="ok">
               {shares.length} share{shares.length === 1 ? "" : "s"}
             </StatusBadge>
           ) : null}
           {served && (
-            <StatusBadge warn={served.status !== "running"}>
+            <StatusBadge
+              tone={
+                served.status === "running"
+                  ? served.stale
+                    ? "warn"
+                    : "ok"
+                  : served.status === "failed"
+                    ? "danger"
+                    : "muted"
+              }
+            >
               {served.status}
               {served.stale ? " (stale)" : ""}
             </StatusBadge>
@@ -139,10 +176,18 @@ function CapabilityCard({
         </div>
 
         {cap.serves_web && (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
+            {served?.stale && (
+              <UpgradeButton
+                disabled={pending || cardBusy}
+                busy={busy === `${cap.name}:restart`}
+                onClick={() => void onAct(cap.name, "restart")}
+                activeTag={cap.active}
+              />
+            )}
             <ActionButton
               label="Start"
-              disabled={pending || running || busy !== null}
+              disabled={pending || running || cardBusy}
               busy={busy === `${cap.name}:start`}
               onClick={() => void onAct(cap.name, "start")}
             >
@@ -150,7 +195,7 @@ function CapabilityCard({
             </ActionButton>
             <ActionButton
               label="Stop"
-              disabled={pending || !running || busy !== null}
+              disabled={pending || !running || cardBusy}
               busy={busy === `${cap.name}:stop`}
               onClick={() => void onAct(cap.name, "stop")}
             >
@@ -158,7 +203,7 @@ function CapabilityCard({
             </ActionButton>
             <ActionButton
               label="Restart"
-              disabled={pending || busy !== null || (!running && !served)}
+              disabled={pending || cardBusy || (!running && !served)}
               busy={busy === `${cap.name}:restart`}
               onClick={() => void onAct(cap.name, "restart")}
             >
@@ -350,6 +395,37 @@ function RouteLink({ route }: { route: string }) {
         </a>
       </TooltipTrigger>
       <TooltipContent>Open the served web capability</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function UpgradeButton({
+  disabled,
+  busy,
+  onClick,
+  activeTag,
+}: {
+  disabled: boolean;
+  busy: boolean;
+  onClick: () => void;
+  activeTag: string | null;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          size="sm"
+          disabled={disabled}
+          onClick={onClick}
+          aria-label={activeTag ? `Restart to pick up ${activeTag}` : "Restart"}
+        >
+          {busy ? <Spinner data-icon="inline-start" /> : <ArrowUpCircle data-icon="inline-start" />}
+          Upgrade
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        {activeTag ? `Restart to pick up ${activeTag}` : "Restart"}
+      </TooltipContent>
     </Tooltip>
   );
 }

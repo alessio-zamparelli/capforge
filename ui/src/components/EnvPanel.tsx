@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import * as api from "@/api";
 import { isAuthError } from "@/api";
 import type { EnvInfo } from "@/api";
+import { formatRelative } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -124,6 +125,11 @@ export function EnvPanel({
                 >
                   {item.configured ? "set" : item.required ? "missing" : "optional"}
                 </Badge>
+                {item.configured && (
+                  <span className="text-xs text-muted-foreground">
+                    set {formatRelative(item.updated_at)}
+                  </span>
+                )}
                 {!item.declared && <Badge variant="outline">not declared</Badge>}
               </FieldLabel>
               {item.description && <FieldDescription>{item.description}</FieldDescription>}
@@ -168,7 +174,7 @@ export function EnvPanel({
                   variant="outline"
                   size="sm"
                   onClick={() => void save(item.name)}
-                  disabled={busy !== null || !draft}
+                  disabled={busy === item.name || !draft}
                 >
                   {busy === item.name && <Spinner data-icon="inline-start" />}
                   Save
@@ -177,7 +183,7 @@ export function EnvPanel({
                   variant="ghost"
                   size="sm"
                   onClick={() => void clear(item.name)}
-                  disabled={busy !== null || !item.configured}
+                  disabled={busy === item.name || !item.configured}
                 >
                   Clear
                 </Button>

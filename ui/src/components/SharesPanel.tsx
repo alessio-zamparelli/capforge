@@ -4,13 +4,14 @@ import { toast } from "sonner";
 import * as api from "@/api";
 import { isAuthError } from "@/api";
 import type { ShareStatus } from "@/api";
+import { formatRelative } from "@/lib/format";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { ShareAccessBadge } from "@/components/StatusBadge";
+import { ShareAccessBadge, StatusBadge } from "@/components/StatusBadge";
 
 export function SharesPanel({
   name,
@@ -113,9 +114,9 @@ export function SharesPanel({
               <div className="flex flex-wrap items-center gap-2">
                 <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{share.name}</code>
                 <Badge variant="outline">requested {share.requested ?? "none"}</Badge>
-                <Badge variant={share.state === "pending" ? "destructive" : "secondary"}>
+                <StatusBadge tone={share.state === "pending" ? "warn" : "ok"}>
                   {share.state}
-                </Badge>
+                </StatusBadge>
                 {share.state === "approved" && <ShareAccessBadge access={share.access} />}
                 {share.weaker && <Badge variant="destructive">weaker than requested</Badge>}
               </div>
@@ -128,7 +129,7 @@ export function SharesPanel({
                   <Button
                     size="sm"
                     onClick={() => void approve(share.name, share.requested!)}
-                    disabled={busy !== null}
+                    disabled={busy === `${share.name}:${share.requested}`}
                   >
                     {busy === `${share.name}:${share.requested}` && (
                       <Spinner data-icon="inline-start" />
@@ -146,7 +147,7 @@ export function SharesPanel({
                   <Button
                     size="sm"
                     onClick={() => void approve(share.name, share.requested!)}
-                    disabled={busy !== null}
+                    disabled={busy === `${share.name}:${share.requested}`}
                   >
                     {busy === `${share.name}:${share.requested}` && (
                       <Spinner data-icon="inline-start" />
@@ -165,7 +166,7 @@ export function SharesPanel({
                     variant="outline"
                     size="sm"
                     onClick={() => setRevokeTarget(share.name)}
-                    disabled={busy !== null}
+                    disabled={busy === `${share.name}:revoke`}
                   >
                     Revoke
                   </Button>
@@ -175,13 +176,13 @@ export function SharesPanel({
               {share.state === "approved" && !share.weaker && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs text-muted-foreground">
-                    Approved {formatTime(share.approved_at)}.
+                    Approved {formatRelative(share.approved_at)}.
                   </span>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => setRevokeTarget(share.name)}
-                    disabled={busy !== null}
+                    disabled={busy === `${share.name}:revoke`}
                   >
                     Revoke
                   </Button>
@@ -209,9 +210,4 @@ export function SharesPanel({
       />
     </section>
   );
-}
-
-function formatTime(value: number | null): string {
-  if (!value) return "just now";
-  return new Date(value * 1000).toLocaleString();
 }

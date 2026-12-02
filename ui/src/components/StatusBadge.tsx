@@ -1,19 +1,29 @@
 import { Badge } from "@/components/ui/badge";
 
+export type StatusTone = "muted" | "ok" | "warn" | "danger";
+
+/**
+ * Semantic status badge. Amber (warn) is for caution — pending approvals,
+ * stale instances, changed drafts; red (danger) is reserved for actual
+ * failures and missing prerequisites.
+ */
 export function StatusBadge({
   children,
-  warn = false,
-  ok = false,
+  tone = "muted",
 }: {
   children: React.ReactNode;
-  warn?: boolean;
-  ok?: boolean;
+  tone?: StatusTone;
 }) {
-  return (
-    <Badge variant={warn ? "destructive" : ok ? "secondary" : "outline"}>
-      {children}
-    </Badge>
-  );
+  if (tone === "danger") return <Badge variant="destructive">{children}</Badge>;
+  if (tone === "warn") {
+    return (
+      <Badge variant="outline" className="border-amber-400/40 bg-amber-400/10 text-amber-300">
+        {children}
+      </Badge>
+    );
+  }
+  if (tone === "ok") return <Badge variant="secondary">{children}</Badge>;
+  return <Badge variant="outline">{children}</Badge>;
 }
 
 export function ShareAccessBadge({ access }: { access: "ro" | "rw" | null }) {
